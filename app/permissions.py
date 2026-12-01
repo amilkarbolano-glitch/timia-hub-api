@@ -92,6 +92,12 @@ PERMISSIONS: dict[str, tuple[str, str]] = {
     # Tareas (cambios funcionales)
     "bitacora.view":       ("Tareas · cambios funcionales", "Ver cambios funcionales"),
     "bitacora.write":      ("Tareas · cambios funcionales", "Registrar cambios funcionales"),
+    # T&M (proyectos abiertos)
+    "tym.view":            ("T&M · proyectos abiertos", "Entrar al módulo de proyectos abiertos"),
+    "tym.edit_own":        ("T&M · proyectos abiertos", "Registrar avance y etapas de lo propio"),
+    "tym.reassign":        ("T&M · proyectos abiertos", "Reasignar entregables, avances y etapas"),
+    "tym.create_for_others": ("T&M · proyectos abiertos", "Crear entregables, avances y etapas a nombre de otro"),
+    "tym.history_all":     ("T&M · proyectos abiertos", "Ver el historial de todo el equipo"),
     # Circuitos BBVA
     "circuitos.view":      ("Circuitos BBVA", "Ver circuitos"),
     "circuitos.edit":      ("Circuitos BBVA", "Mover y editar circuitos"),
@@ -139,6 +145,9 @@ DEFAULT_ROLE_PERMISSIONS: dict[str, list[str]] = {
         "fabrica.view",
         "tr.view", "tr.load_own", "tr.load_any", "tr.manage_features",
         "bank_status.view", "standup.generate",
+        # En T&M el líder lleva el proyecto: mueve lo de cualquiera y lee todo
+        # el historial, igual que hace en el plan de los cerrados.
+        "tym.view", "tym.edit_own", "tym.reassign", "tym.create_for_others", "tym.history_all",
     ],
     # Desarrollador: ve lo suyo, mueve sus tareas, reporta bloqueantes, carga su TR
     "developer": [
@@ -147,6 +156,9 @@ DEFAULT_ROLE_PERMISSIONS: dict[str, list[str]] = {
         "bitacora.view", "bitacora.write", "circuitos.view",
         "inventario.view", "inventario.edit", "fabrica.view",
         "tr.view", "tr.load_own",
+        # Entra y registra lo suyo. Reasignar, crear a nombre de otro y leer el
+        # historial del equipo son de quien lleva el proyecto.
+        "tym.view", "tym.edit_own",
     ],
 }
 
@@ -180,7 +192,10 @@ KEY_RULES: dict[str, dict[str, Any]] = {
     # porque en un T&M el propio equipo crea sus tareas: pedir estimaciones.edit
     # para añadir una dejaría fuera a quien hace el trabajo. Con
     # plan.edit_progress, quien mueve un porcentaje puede también crear la tarea.
-    "timia_tym_planes":       {"perm": "plan.edit_progress","scope": "project"},
+    # Pedía plan.edit_progress, que es del plan de los proyectos cerrados: un
+    # desarrollador con permiso en T&M veía los controles y se comía un 403 al
+    # guardar. El módulo tiene permiso propio.
+    "timia_tym_planes":       {"perm": "tym.edit_own",      "scope": "project"},
     "timia_kanban_tasks":     {"perm": "tasks.manage",      "scope": "project",
                                # sin tasks.manage, se permite cambiar solo estos campos de tareas existentes
                                "partial": {"tasks.update_status": ["status"], "tasks.comment": ["comments"],

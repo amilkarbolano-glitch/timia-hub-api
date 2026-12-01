@@ -464,3 +464,34 @@ def test_sin_el_proyecto_sigue_rechazando(client):
     pcts["REPORTE-RE-entregable-1"] = 40
     r = put(client, "timia_plan_pcts", pcts)
     assert r.status_code == 403 and "REPORTE-RE" in r.json()["detail"]
+
+
+# ─── T&M: cuatro permisos, no uno ───────────────────────────────────────────
+
+def test_el_modulo_tym_tiene_permiso_propio_para_escribir():
+    """Pedía plan.edit_progress, del plan de los cerrados: un desarrollador con
+    permiso en T&M veía los controles y se comía un 403 al guardar."""
+    from app.permissions import KEY_RULES, DEFAULT_ROLE_PERMISSIONS
+    assert KEY_RULES["timia_tym_planes"]["perm"] == "tym.edit_own"
+    assert "tym.edit_own" in DEFAULT_ROLE_PERMISSIONS["developer"]
+
+
+def test_el_desarrollador_entra_a_tym_pero_no_manda():
+    from app.permissions import DEFAULT_ROLE_PERMISSIONS as M
+    assert "tym.view" in M["developer"] and "tym.edit_own" in M["developer"]
+    for p in ("tym.reassign", "tym.create_for_others", "tym.history_all"):
+        assert p not in M["developer"], p
+
+
+def test_el_lider_tecnico_si_manda_en_tym():
+    from app.permissions import DEFAULT_ROLE_PERMISSIONS as M
+    for p in ("tym.view", "tym.edit_own", "tym.reassign", "tym.create_for_others", "tym.history_all"):
+        assert p in M["tech_lead"], p
+
+
+def test_los_permisos_de_tym_estan_en_el_catalogo():
+    """Un permiso fuera del catálogo no se puede conceder desde Admin."""
+    from app.permissions import PERMISSIONS, DEFAULT_ROLE_PERMISSIONS
+    for rol, permisos in DEFAULT_ROLE_PERMISSIONS.items():
+        for p in permisos:
+            assert p in PERMISSIONS, f"{rol}: {p}"
