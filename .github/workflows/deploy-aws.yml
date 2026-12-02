@@ -35,4 +35,9 @@ jobs:
           docker push $REPO:${GITHUB_SHA::7} && docker push $REPO:latest
       - name: Actualizar servicio ECS (nueva revision con la imagen)
         run: |
-          aws ecs update-service --cluster ${PROJECT_NAME}-${ENV_NAME} --service ${PROJECT_NAME}-${APP_NAME}-${ENV_NAME} --force-new-deployment --region $AWS_REGION
+          # El cluster se llama como el servicio: infrastructure.yml le pone
+          # ${ProjectName}-${AppName}-${EnvironmentName} a los dos. Aquí decía
+          # ${PROJECT_NAME}-${ENV_NAME} (timia-prd), que no existe, así que el
+          # despliegue habría muerto en este paso con ClusterNotFoundException
+          # después de haber publicado la imagen.
+          aws ecs update-service --cluster ${PROJECT_NAME}-${APP_NAME}-${ENV_NAME} --service ${PROJECT_NAME}-${APP_NAME}-${ENV_NAME} --force-new-deployment --region $AWS_REGION
