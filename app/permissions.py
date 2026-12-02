@@ -68,6 +68,7 @@ PERMISSIONS: dict[str, tuple[str, str]] = {
     "projects.view_all":   ("Proyectos", "Ver todos los proyectos (no solo los asignados)"),
     "projects.create":     ("Proyectos", "Crear proyectos (wizard) y plantillas"),
     "projects.manage":     ("Proyectos", "Administrar proyectos (Panel Admin)"),
+    "projects.rename":     ("Proyectos", "Renombrar un proyecto propio"),
     "team.manage":         ("Equipo",    "Gestionar usuarios y su asignación a proyectos"),
     "roles.manage":        ("Equipo",    "Editar la matriz de roles y permisos"),
     "config.manage":       ("Equipo",    "Configurar ANS, festivos y parámetros"),
@@ -139,6 +140,9 @@ DEFAULT_ROLE_PERMISSIONS: dict[str, list[str]] = {
         "fabrica.view",
         "tr.view", "tr.load_own", "tr.load_any", "tr.manage_features",
         "bank_status.view", "standup.generate",
+        # Cambiar el nombre visible de su proyecto. El id no cambia, y crear,
+        # archivar o tocar cualquier otro campo sigue pidiendo projects.manage.
+        "projects.rename",
     ],
     # Desarrollador: ve lo suyo, mueve sus tareas, reporta bloqueantes, carga su TR
     "developer": [
@@ -155,7 +159,15 @@ KEY_RULES: dict[str, dict[str, Any]] = {
     "timia_admin_users":      {"perm": "team.manage",       "scope": "global"},
     "timia_access_requests":  {"perm": "team.manage",       "scope": "global"},
     "timia_project_roles":    {"perm": "team.manage",       "scope": "global"},
-    "timia_admin_projects":   {"perm": "projects.manage",   "scope": "global"},
+    # Administrar proyectos es global, pero renombrar el propio no debería serlo:
+    # pedir projects.manage para cambiar un nombre obligaba a regalar el Panel
+    # Admin entero. Con projects.rename EN ESE proyecto se puede cambiar su
+    # "name" y nada más; crear, borrar o tocar cualquier otro campo sigue
+    # pidiendo projects.manage. `item_is_project` dice que aquí el id de cada
+    # ítem ES el proyecto, porque estos registros no llevan projectId.
+    "timia_admin_projects":   {"perm": "projects.manage",   "scope": "global",
+                               "partial": {"projects.rename": ["name"]},
+                               "item_is_project": True},
     "timia_role_permissions": {"perm": "roles.manage",      "scope": "global"},
     "timia_custom_roles":     {"perm": "roles.manage",      "scope": "global"},
     "timia_ans_config":       {"perm": "config.manage",     "scope": "global"},
@@ -406,7 +418,30 @@ def check_write(key: str, old: Any, new: Any, *, role: str, user_id: str, projec
     full = has(matrix, role, perm)
 
     if scope == "global":
-        return None if full else f"Requiere el permiso '{perm}'"
+        if full:
+            return None
+        # Sin el permiso global, todavía puede quedar un cambio parcial permitido
+        # proyecto por proyecto (hoy: renombrar el propio).
+        partial = rule.get("partial", {})
+        if not partial or not rule.get("item_is_project"):
+            return f"Requiere el permiso '{perm}'"
+        for _id, before, after in diffs:
+            proj = _id
+            r = role_in(proj)
+            allowed_fields: set[str] = set()
+            for pp, fields in partial.items():
+                if has(matrix, r, pp):
+                    allowed_fields.update(fields)
+            if not allowed_fields:
+                return f"Requiere el permiso '{perm}'"
+            if not isinstance(before, dict) or not isinstance(after, dict):
+                return f"Crear o eliminar requiere el permiso '{perm}'"
+            changed = {f for f in set(before) | set(after) if before.get(f) != after.get(f)}
+            if not changed <= allowed_fields:
+                return f"Solo puedes cambiar {', '.join(sorted(allowed_fields))} (requiere '{perm}' para más)"
+            if not all_projects and proj not in project_ids:
+                return f"No tienes acceso al proyecto {proj}"
+        return None
 
     if scope == "own":
         any_ok = full
