@@ -295,7 +295,7 @@ def test_rol_personalizado_se_respeta_al_escribir():
 # Roles y permisos nacía apagado para todos, sin ninguna señal. Así se perdió
 # tasks.link: la matriz de producción tenía los 5 roles con listas explícitas.
 
-from app.permissions import effective_matrix, catalogo_guardado, DEFAULT_ROLE_PERMISSIONS, PERMISSIONS
+from app.permissions import effective_matrix, catalogo_guardado, DEFAULT_ROLE_PERMISSIONS, PERMISSIONS, check_write
 
 
 def _guardada_sin(perm: str) -> dict:
@@ -386,3 +386,56 @@ def test_el_dev_no_registra_proyectos_de_fabrica(client):
     login(client, "u-santiago")
     r = put(client, "timia_fabrica_proyectos", [{"id": "X", "nombre": "X"}])
     assert r.status_code == 403 and "fabrica.edit" in r.json()["detail"]
+
+
+# ─── Renombrar un proyecto sin ser administrador ─────────────────────────────
+# El lápiz pedía projects.manage, que abre el Panel Admin entero: un líder
+# técnico no podía cambiarle el nombre ni a su propio proyecto. Ahora el
+# renombrado tiene permiso propio y alcance de proyecto.
+
+_PROYS = [{"id": "MIGBD", "name": "Migración BD", "color": "#111"},
+          {"id": "FICO",  "name": "FICO",         "color": "#222"}]
+
+
+def _con(nombre_de, **kw):
+    """La misma lista con el nombre de un proyecto cambiado."""
+    return [{**p, "name": nombre_de[p["id"]]} if p["id"] in nombre_de else p for p in _PROYS]
+
+
+def _check(nuevo, **kw):
+    base = dict(role="tech_lead", user_id="u1", project_ids=["MIGBD"],
+                matrix=DEFAULT_ROLE_PERMISSIONS, project_roles={})
+    base.update(kw)
+    return check_write("timia_admin_projects", _PROYS, nuevo, **base)
+
+
+def test_tech_lead_renombra_su_proyecto():
+    assert _check(_con({"MIGBD": "Migración de BD"})) is None
+
+
+def test_tech_lead_no_renombra_un_proyecto_ajeno():
+    assert _check(_con({"FICO": "FICO II"})) is not None
+
+
+def test_tech_lead_no_cambia_otro_campo():
+    otro = [{**p, "color": "#999"} if p["id"] == "MIGBD" else p for p in _PROYS]
+    assert _check(otro) is not None
+
+
+def test_tech_lead_no_crea_ni_borra_proyectos():
+    assert _check(_PROYS + [{"id": "NUEVO", "name": "Nuevo"}]) is not None
+    assert _check([p for p in _PROYS if p["id"] != "MIGBD"]) is not None
+
+
+def test_developer_no_renombra_nada():
+    assert _check(_con({"MIGBD": "Otro"}), role="developer") is not None
+
+
+def test_pm_sigue_pudiendo_todo():
+    assert _check(_PROYS + [{"id": "NUEVO", "name": "Nuevo"}], role="pm") is None
+
+
+def test_rol_por_proyecto_manda_sobre_el_base():
+    # Developer de base, pero tech_lead asignado en MIGBD: puede renombrarlo.
+    assert _check(_con({"MIGBD": "Migración de BD"}), role="developer",
+                  project_roles={"u1:MIGBD": "tech_lead"}) is None
