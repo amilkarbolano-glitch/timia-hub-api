@@ -1,6 +1,8 @@
 """Permisos sobre el dataset del piloto: MIGBD con Rodolfo (gerente), Juan (PM), Amilkar/Juliana (líderes), Santiago (dev)."""
 from conftest import login
 
+from app.permissions import check_write, effective_matrix, has
+
 
 def get(c, key):
     r = c.get(f"/api/state/{key}")
@@ -50,6 +52,27 @@ def test_developer_issue_in_other_project_denied(client):
     issues = get(client, "timia_plan_issues") or []
     issues.append({"id": "is-t2", "planKey": "OTRO", "type": "alerta", "title": "t", "startDate": "2026-09-13", "createdBy": "x", "createdAt": "x"})
     r = put(client, "timia_plan_issues", issues)
+    assert r.status_code == 403 and "OTRO" in r.json()["detail"]
+
+
+def test_developer_hilo_correo_in_own_project(client):
+    login(client, "u-santiago")
+    hilos = get(client, "timia_mail_hilos") or []
+    hilos.append({"id": "h-t1", "planKey": "MIGBD", "projectId": "MIGBD", "asunto": "VoBo del mapeo",
+                  "estado": "abierto", "responsable": {"lado": "BBVA", "nombre": "Juan Pablo"},
+                  "desde": "2026-11-06", "abiertoEl": "2026-11-06", "seguimiento": [],
+                  "creadoPor": "x", "creadoEn": "x"})
+    assert put(client, "timia_mail_hilos", hilos).status_code == 200
+
+
+def test_developer_hilo_correo_in_other_project_denied(client):
+    login(client, "u-santiago")
+    hilos = get(client, "timia_mail_hilos") or []
+    hilos.append({"id": "h-t2", "planKey": "OTRO", "projectId": "OTRO", "asunto": "x",
+                  "estado": "abierto", "responsable": {"lado": "TIMIA", "nombre": "y"},
+                  "desde": "2026-11-06", "abiertoEl": "2026-11-06", "seguimiento": [],
+                  "creadoPor": "x", "creadoEn": "x"})
+    r = put(client, "timia_mail_hilos", hilos)
     assert r.status_code == 403 and "OTRO" in r.json()["detail"]
 
 
@@ -388,6 +411,63 @@ def test_el_dev_no_registra_proyectos_de_fabrica(client):
     assert r.status_code == 403 and "fabrica.edit" in r.json()["detail"]
 
 
+# ─── Proyectos con guion en el id (REPORTE-RE) ────────────────────────────────
+#
+# Partir la key por el separador daba 'REPORTE' y la escritura se rechazaba a
+# quien no tuviera projects.view_all: el gerente de cuenta movía los % y un
+# líder técnico del proyecto, no.
+
+def test_resuelve_proyecto_con_guion_en_el_id():
+    from app.permissions import project_of_object_key as pok
+    conocidos = ["MIGBD", "FICO", "REPORTE", "REPORTE-RE"]
+    assert pok("REPORTE-RE-documentacion-3", conocidos) == "REPORTE-RE"
+    assert pok("REPORTE-doc-1", conocidos) == "REPORTE"          # el corto sigue resolviendo
+    assert pok("REPORTE-RE::v2-doc-1", conocidos) == "REPORTE-RE"
+    assert pok("REPORTE-RE__doc__1__et", conocidos) == "REPORTE-RE"
+    assert pok("MIGBD-documentaci-n--3", conocidos) == "MIGBD"
+    assert pok("FICO::input-ent-2", conocidos) == "FICO"
+    # Sin la lista, el comportamiento de antes: se parte por el separador.
+    assert pok("REPORTE-RE-doc-3") == "REPORTE"
+    assert pok("MIGBD-doc-3") == "MIGBD"
+
+
+def test_tech_lead_mueve_pct_de_proyecto_con_guion(client):
+    # El gerente de cuenta crea el proyecto y se lo asigna a la líder técnica.
+    login(client, "u-rodolfo")
+    proyectos = get(client, "timia_admin_projects") or []
+    proyectos.append({"id": "REPORTE-RE", "name": "Reporte RE", "active": True})
+    assert put(client, "timia_admin_projects", proyectos).status_code == 200
+    usuarios = get(client, "timia_admin_users") or []
+    for u in usuarios:
+        if u["id"] == "u-juliana":
+            u["projectIds"] = list(u.get("projectIds", [])) + ["REPORTE-RE"]
+    assert put(client, "timia_admin_users", usuarios).status_code == 200
+
+    # Ella mueve el % a mano y marca una etapa: las dos escrituras pasan.
+    login(client, "u-juliana")
+    pcts = get(client, "timia_plan_pcts") or {}
+    pcts["REPORTE-RE-entregable-1"] = 40
+    assert put(client, "timia_plan_pcts", pcts).status_code == 200
+
+    etapas = get(client, "timia_etapa_states") or {}
+    etapas["REPORTE-RE__entregable__1__spark-1"] = True
+    assert put(client, "timia_etapa_states", etapas).status_code == 200
+
+
+def test_sin_el_proyecto_sigue_rechazando(client):
+    """La corrección no abre la mano: quien no tiene el proyecto sigue fuera."""
+    login(client, "u-rodolfo")
+    proyectos = get(client, "timia_admin_projects") or []
+    proyectos.append({"id": "REPORTE-RE", "name": "Reporte RE", "active": True})
+    assert put(client, "timia_admin_projects", proyectos).status_code == 200
+
+    login(client, "u-amilkar")                      # tech_lead, pero sin REPORTE-RE
+    pcts = get(client, "timia_plan_pcts") or {}
+    pcts["REPORTE-RE-entregable-1"] = 40
+    r = put(client, "timia_plan_pcts", pcts)
+    assert r.status_code == 403 and "REPORTE-RE" in r.json()["detail"]
+
+
 # ─── Renombrar un proyecto sin ser administrador ─────────────────────────────
 # El lápiz pedía projects.manage, que abre el Panel Admin entero: un líder
 # técnico no podía cambiarle el nombre ni a su propio proyecto. Ahora el
@@ -439,3 +519,66 @@ def test_rol_por_proyecto_manda_sobre_el_base():
     # Developer de base, pero tech_lead asignado en MIGBD: puede renombrarlo.
     assert _check(_con({"MIGBD": "Migración de BD"}), role="developer",
                   project_roles={"u1:MIGBD": "tech_lead"}) is None
+
+
+# ── Proyectos T&M ───────────────────────────────────────────────────────────
+# Lo que se quiere comprobar: un rol de T&M entra a su módulo y a nada más, y
+# el resto de la plataforma le sigue estando cerrado aunque comparta colección.
+
+def _matriz():
+    return effective_matrix(None)
+
+
+def test_tym_developer_no_tiene_nada_fuera_de_tym():
+    m = _matriz()
+    assert has(m, "tym_developer", "tym.access")
+    for perm in ("plan.view", "plan.edit_progress", "estimaciones.edit", "inventario.view",
+                 "tr.view", "tasks.manage", "fabrica.view", "bitacora.view", "projects.manage"):
+        assert not has(m, "tym_developer", perm), perm
+
+
+def test_tym_lead_reasigna_y_borra_pero_sigue_sin_el_plan():
+    m = _matriz()
+    for perm in ("tym.access", "tym.assign", "tym.work.view_all", "tym.items.delete_any"):
+        assert has(m, "tym_lead", perm), perm
+    assert not has(m, "tym_lead", "plan.edit_progress")
+    assert not has(m, "tym_lead", "estimaciones.edit")
+
+
+def test_el_seguimiento_tym_se_escribe_con_tym_access():
+    m = _matriz()
+    antes = {"P1": {"projectId": "P1", "bloques": [], "tareas": [], "historial": {}}}
+    despues = {"P1": {"projectId": "P1", "bloques": ["b"], "tareas": [], "historial": {}}}
+    assert check_write("timia_tym_planes", antes, despues, role="tym_developer", user_id="u1",
+                       project_ids=["P1"], matrix=m, known_projects={"P1"}, tym_projects={"P1"}) is None
+
+
+def test_en_un_proyecto_tym_el_plan_se_escribe_con_tym_access():
+    m = _matriz()
+    antes = {"P1": {"projectId": "P1", "entregables": []}}
+    despues = {"P1": {"projectId": "P1", "entregables": [{"id": "e1", "label": "Nuevo"}]}}
+    # Dentro del proyecto T&M sí, porque manda tym.access…
+    assert check_write("timia_plan_configs", antes, despues, role="tym_developer", user_id="u1",
+                       project_ids=["P1"], matrix=m, known_projects={"P1"}, tym_projects={"P1"}) is None
+    # …y en un proyecto que no es T&M vuelve a pedir estimaciones.edit.
+    assert check_write("timia_plan_configs", antes, despues, role="tym_developer", user_id="u1",
+                       project_ids=["P1"], matrix=m, known_projects={"P1"}, tym_projects=set()) is not None
+
+
+def test_el_tablero_de_un_proyecto_tym_no_pide_tasks_manage():
+    m = _matriz()
+    antes = []
+    despues = [{"id": "tym:P1:etapa:x", "projectId": "P1", "title": "Etapa", "status": "backlog"}]
+    assert check_write("timia_kanban_tasks", antes, despues, role="tym_developer", user_id="u1",
+                       project_ids=["P1"], matrix=m, known_projects={"P1"}, tym_projects={"P1"}) is None
+    # Fuera de un proyecto T&M, crear una tarea sigue pidiendo tasks.manage.
+    assert check_write("timia_kanban_tasks", antes, despues, role="tym_developer", user_id="u1",
+                       project_ids=["P1"], matrix=m, known_projects={"P1"}, tym_projects=set()) is not None
+
+
+def test_un_rol_tym_no_entra_a_un_proyecto_que_no_tiene_asignado():
+    m = _matriz()
+    antes = {"P9": {"projectId": "P9", "bloques": [], "tareas": [], "historial": {}}}
+    despues = {"P9": {"projectId": "P9", "bloques": ["b"], "tareas": [], "historial": {}}}
+    assert check_write("timia_tym_planes", antes, despues, role="tym_lead", user_id="u1",
+                       project_ids=["P1"], matrix=m, known_projects={"P9"}, tym_projects={"P9"}) is not None
