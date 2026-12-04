@@ -668,3 +668,19 @@ def test_el_desarrollador_tym_no_crea_ni_reparte():
                        [{"id": "u2", "name": "Dos", "role": "tym_developer", "projectIds": ["P1"]}],
                        role="tym_developer", user_id="u1", project_ids=["P1"], matrix=m,
                        tym_projects={"P1"}) is not None
+
+
+def test_el_referente_tecnico_monta_frentes_tym_pero_no_proyectos_cerrados():
+    m = _matriz()
+    assert has(m, "tech_lead", "tym.projects.create")
+    assert has(m, "tech_lead", "tym.team.assign")
+    assert not has(m, "tech_lead", "projects.create")
+    antes = [{"id": "P1", "name": "Uno", "tipo": "tym", "active": True}]
+    assert check_write("timia_admin_projects", antes,
+                       antes + [{"id": "P2", "name": "Dos", "tipo": "tym", "active": True}],
+                       role="tech_lead", user_id="u1", project_ids=["P1"], matrix=m,
+                       tym_projects={"P1"}) is None
+    assert check_write("timia_admin_projects", antes,
+                       antes + [{"id": "P3", "name": "Tres", "tipo": "cerrado", "active": True}],
+                       role="tech_lead", user_id="u1", project_ids=["P1"], matrix=m,
+                       tym_projects={"P1"}) is not None
