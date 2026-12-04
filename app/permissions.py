@@ -14,9 +14,13 @@ Roles y permisos de Timia Hub — fuente de verdad del servidor.
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Iterable
 
-ROLES = ("platform_admin", "account_manager", "pm", "tech_lead", "developer")
+# tym_lead y tym_developer solo existen para el módulo de proyectos T&M: no
+# llevan ningún permiso del resto de la plataforma, así que quien los tenga
+# entra, ve su módulo y nada más.
+ROLES = ("platform_admin", "account_manager", "pm", "tech_lead", "developer",
+         "tym_lead", "tym_developer")
 
 ROLE_LABELS = {
     "platform_admin": "Administrador de la plataforma",
@@ -24,6 +28,8 @@ ROLE_LABELS = {
     "pm": "Project Manager",
     "tech_lead": "Líder / Referente técnico",
     "developer": "Desarrollador",
+    "tym_lead": "Líder T&M",
+    "tym_developer": "Desarrollador T&M",
 }
 # Roles antiguos → nuevos (migración de usuarios guardados)
 LEGACY_ROLES = {"project_lead": "tech_lead", "tech_ref": "tech_lead"}
@@ -72,6 +78,11 @@ PERMISSIONS: dict[str, tuple[str, str]] = {
     "team.manage":         ("Equipo",    "Gestionar usuarios y su asignación a proyectos"),
     "roles.manage":        ("Equipo",    "Editar la matriz de roles y permisos"),
     "config.manage":       ("Equipo",    "Configurar ANS, festivos y parámetros"),
+    # Proyectos T&M
+    "tym.access":          ("Proyectos T&M", "Acceder al módulo T&M"),
+    "tym.assign":          ("Proyectos T&M", "Reasignar entregables, actividades y etapas"),
+    "tym.work.view_all":   ("Proyectos T&M", "Ver el trabajo y los datos de cualquier integrante"),
+    "tym.items.delete_any":("Proyectos T&M", "Eliminar entregables, actividades y etapas ajenos"),
     # Plan de trabajo
     "plan.view":           ("Plan de trabajo", "Ver el plan de trabajo"),
     "plan.edit_progress":  ("Plan de trabajo", "Marcar etapas, % de avance, asignados y Jira de actividades"),
@@ -130,6 +141,7 @@ DEFAULT_ROLE_PERMISSIONS: dict[str, list[str]] = {
     "pm": [p for p in ALL if p not in ("projects.view_all",)],
     # Líder / Referente técnico: apoya al PM — plan, estimaciones, alertas, inventario, TR del equipo
     "tech_lead": [
+        "tym.access", "tym.assign", "tym.work.view_all", "tym.items.delete_any",
         "plan.view", "plan.edit_progress", "plan.manage_issues", "plan.export",
         "estimaciones.view", "estimaciones.edit",
         "tasks.view", "tasks.manage", "tasks.update_status", "tasks.assign", "tasks.comment", "tasks.link",
@@ -146,12 +158,18 @@ DEFAULT_ROLE_PERMISSIONS: dict[str, list[str]] = {
     ],
     # Desarrollador: ve lo suyo, mueve sus tareas, reporta bloqueantes, carga su TR
     "developer": [
+        "tym.access",
         "plan.manage_issues",                        # reporta bloqueantes; no ve el plan de trabajo
         "tasks.view", "tasks.update_status", "tasks.comment", "tasks.link",
         "bitacora.view", "bitacora.write", "circuitos.view",
         "inventario.view", "inventario.edit", "fabrica.view",
         "tr.view", "tr.load_own",
     ],
+    # Solo T&M. Sin plan, sin estimaciones, sin inventario, sin TR: nada del
+    # resto de la plataforma. El líder además reasigna, ve el trabajo de todos
+    # y puede borrar lo ajeno dentro de sus proyectos.
+    "tym_lead": ["tym.access", "tym.assign", "tym.work.view_all", "tym.items.delete_any"],
+    "tym_developer": ["tym.access"],
 }
 
 # Colección → (permiso para escribir, alcance, opciones)
@@ -182,6 +200,19 @@ KEY_RULES: dict[str, dict[str, Any]] = {
     "timia_activity_jiras":   {"perm": "plan.edit_progress","scope": "project"},
     "timia_plan_historial":   {"perm": "plan.edit_progress","scope": "project"},
     "timia_plan_issues":      {"perm": "plan.manage_issues","scope": "project"},
+    # Ajustes del correo de status (código SDA, asunto del alcance, responsables).
+    # Con plan.export: quien puede sacar el reporte puede escribir su cabecera.
+    # Antes esto vivía en timia_admin_projects y exigía projects.manage, así que
+    # a un líder técnico le rechazaba el cambio por teclear un nombre.
+    "timia_correo_config":   {"perm": "plan.export",       "scope": "project"},
+    # Proyectos abiertos (T&M): un plan por proyecto, con sus tareas y su avance.
+    # No se parte en estructura y progreso como el plan de un proyecto cerrado,
+    # porque en un T&M el propio equipo crea sus tareas: pedir estimaciones.edit
+    # para añadir una dejaría fuera a quien hace el trabajo. Con
+    # plan.edit_progress, quien mueve un porcentaje puede también crear la tarea.
+    # El seguimiento T&M es del módulo T&M: pedirle plan.edit_progress obligaba
+    # a darle a un desarrollador de T&M el permiso de mover el plan clásico.
+    "timia_tym_planes":       {"perm": "tym.access",        "scope": "project"},
     "timia_kanban_tasks":     {"perm": "tasks.manage",      "scope": "project",
                                # sin tasks.manage, se permite cambiar solo estos campos de tareas existentes
                                "partial": {"tasks.update_status": ["status"], "tasks.comment": ["comments"],
@@ -205,11 +236,26 @@ KEY_RULES: dict[str, dict[str, Any]] = {
     "timia_imputaciones":     {"perm": "imputaciones.edit", "scope": "project"},
     "timia_tr_features":      {"perm": "tr.manage_features","scope": "project"},
     "timia_tr_entries":       {"perm": "tr.load_any",       "scope": "own", "own_perm": "tr.load_own"},
+    # Hilos de correo con el banco. Mismo permiso que las alertas y los
+    # bloqueantes: es la misma clase de objeto —algo que frena tareas y hay
+    # que reportar— y asi quien reporta un bloqueante puede registrar el hilo.
+    # Sin esta regla, rule_for devuelve None y cualquier usuario con sesion
+    # podria borrar los hilos de todo el equipo.
+    "timia_mail_hilos":       {"perm": "plan.manage_issues", "scope": "project"},
 }
 # Keys con prefijo (notas del plan por cronograma)
 PREFIX_RULES: list[tuple[str, dict[str, Any]]] = [
     ("timia_notes_", {"perm": "plan.edit_progress", "scope": "project"}),
 ]
+
+
+# Colecciones que el módulo T&M comparte con el resto de la plataforma. Dentro
+# de un proyecto de tipo T&M el permiso que manda es tym.access; fuera de él,
+# la regla normal de la colección sigue intacta.
+TYM_SHARED_KEYS: dict[str, str] = {
+    "timia_plan_configs": "tym.access",
+    "timia_kanban_tasks": "tym.access",
+}
 
 
 def rule_for(key: str) -> dict[str, Any] | None:
@@ -293,8 +339,24 @@ def project_of_item(item: Any) -> str | None:
     return None
 
 
-def project_of_object_key(k: str) -> str | None:
-    """Keys de objetos: 'FICO::input' · 'FICO-doc-2' · 'FICO__doc__2__et' · 'FICO' → 'FICO'."""
+def project_of_object_key(k: str, known: Iterable[str] | None = None) -> str | None:
+    """Keys de objetos: 'FICO::input' · 'FICO-doc-2' · 'FICO__doc__2__et' · 'FICO' → 'FICO'.
+
+    Partir por el separador se equivoca en cuanto el id del proyecto lleva un
+    guion, que es un id perfectamente válido: la key 'REPORTE-RE-doc-3' daba
+    'REPORTE', un proyecto que no existe, y entonces la escritura se rechazaba
+    con «No tienes acceso al proyecto REPORTE» a todo el que no tuviera
+    'projects.view_all' —que se salta esa comprobación—. Resultado: el gerente
+    de cuenta podía mover los % y un líder técnico del proyecto no.
+
+    Con `known` (los ids de proyecto que existen) se resuelve por el prefijo
+    más largo que coincida, así que 'REPORTE-RE' gana sobre 'REPORTE'.
+    """
+    if known:
+        cands = [p for p in known
+                 if isinstance(p, str) and p and (k == p or any(k.startswith(p + sep) for sep in ("::", "__", "-")))]
+        if cands:
+            return max(cands, key=len)
     for sep in ("::", "__", "-"):
         if sep in k:
             return k.split(sep)[0]
@@ -327,9 +389,14 @@ def changed_items(old: Any, new: Any) -> list[tuple[str, Any, Any]]:
 
 
 def check_write(key: str, old: Any, new: Any, *, role: str, user_id: str, project_ids: list[str], matrix: dict[str, list[str]],
-                project_roles: dict[str, str] | None = None) -> str | None:
+                project_roles: dict[str, str] | None = None, known_projects: Iterable[str] | None = None,
+                tym_projects: Iterable[str] | None = None) -> str | None:
     """Devuelve None si la escritura está permitida; si no, el motivo.
-    `role` es el rol base; `project_roles` ("userId:projectId" → rol) da el rol efectivo por proyecto."""
+    `role` es el rol base; `project_roles` ("userId:projectId" → rol) da el rol efectivo por proyecto.
+    `known_projects` son los ids de proyecto que existen, para leer bien las keys
+    de los proyectos cuyo id lleva un guion (ver project_of_object_key).
+    `tym_projects` son los de tipo T&M: dentro de ellos las colecciones
+    compartidas se piden con tym.access (ver TYM_SHARED_KEYS)."""
     rule = rule_for(key)
     if rule is None:
         return None                                   # colecciones sin regla: cualquier usuario autenticado
@@ -338,6 +405,7 @@ def check_write(key: str, old: Any, new: Any, *, role: str, user_id: str, projec
     if not diffs:
         return None
     all_projects = has(matrix, role, "projects.view_all")
+    tym = set(tym_projects or ())
 
     def role_in(project: str | None) -> str:
         # El gerente de cuenta manda en todos los proyectos: no se le aplican overrides.
@@ -357,12 +425,13 @@ def check_write(key: str, old: Any, new: Any, *, role: str, user_id: str, projec
         for _id, before, after in diffs:
             projs = {p for it in (before, after) if (p := project_of_item(it))}
             if not projs and isinstance(new, dict):
-                p = project_of_object_key(_id)
+                p = project_of_object_key(_id, known_projects)
                 if p:
                     projs.add(p)
             for proj in (projs or {None}):
                 r = role_in(proj)
-                if not has(matrix, r, perm):
+                perm_item = TYM_SHARED_KEYS.get(key, perm) if proj in tym else perm
+                if not has(matrix, r, perm_item):
                     # cambios parciales permitidos (ej. kanban: solo status/comments)
                     partial = rule.get("partial", {})
                     allowed_fields: set[str] = set()
@@ -370,12 +439,12 @@ def check_write(key: str, old: Any, new: Any, *, role: str, user_id: str, projec
                         if has(matrix, r, pp):
                             allowed_fields.update(fields)
                     if not allowed_fields:
-                        return f"Requiere el permiso '{perm}'" + (f" en {proj}" if proj else "")
+                        return f"Requiere el permiso '{perm_item}'" + (f" en {proj}" if proj else "")
                     if before is None or after is None or not isinstance(before, dict) or not isinstance(after, dict):
-                        return f"Crear o eliminar requiere el permiso '{perm}'" + (f" en {proj}" if proj else "")
+                        return f"Crear o eliminar requiere el permiso '{perm_item}'" + (f" en {proj}" if proj else "")
                     changed = {f for f in set(before) | set(after) if before.get(f) != after.get(f)}
                     if not changed <= allowed_fields:
-                        return f"Solo puedes cambiar {', '.join(sorted(allowed_fields))} (requiere '{perm}' para más)"
+                        return f"Solo puedes cambiar {', '.join(sorted(allowed_fields))} (requiere '{perm_item}' para más)"
                 if proj and not all_projects and proj not in project_ids:
                     return f"No tienes acceso al proyecto {proj}"
         return None
