@@ -582,3 +582,89 @@ def test_un_rol_tym_no_entra_a_un_proyecto_que_no_tiene_asignado():
     despues = {"P9": {"projectId": "P9", "bloques": ["b"], "tareas": [], "historial": {}}}
     assert check_write("timia_tym_planes", antes, despues, role="tym_lead", user_id="u1",
                        project_ids=["P1"], matrix=m, known_projects={"P9"}, tym_projects={"P9"}) is not None
+
+
+# ── El líder T&M monta sus propios frentes ──────────────────────────────────
+
+def test_el_lider_tym_crea_frentes_pero_solo_de_su_tipo():
+    m = _matriz()
+    antes = [{"id": "P1", "name": "Uno", "tipo": "tym", "active": True}]
+    nuevo_tym = antes + [{"id": "P2", "name": "Dos", "tipo": "tym", "active": True}]
+    assert check_write("timia_admin_projects", antes, nuevo_tym, role="tym_lead", user_id="u1",
+                       project_ids=["P1"], matrix=m, tym_projects={"P1"}) is None
+    # Un proyecto cerrado no: ese pide projects.manage.
+    nuevo_cerrado = antes + [{"id": "P3", "name": "Tres", "tipo": "cerrado", "active": True}]
+    assert check_write("timia_admin_projects", antes, nuevo_cerrado, role="tym_lead", user_id="u1",
+                       project_ids=["P1"], matrix=m, tym_projects={"P1"}) is not None
+    # Y un proyecto sin tipo tampoco: sin `tipo` es cerrado, así estaban todos.
+    nuevo_sin_tipo = antes + [{"id": "P4", "name": "Cuatro", "active": True}]
+    assert check_write("timia_admin_projects", antes, nuevo_sin_tipo, role="tym_lead", user_id="u1",
+                       project_ids=["P1"], matrix=m, tym_projects={"P1"}) is not None
+
+
+def test_el_lider_tym_no_edita_ni_archiva_proyectos_ajenos():
+    m = _matriz()
+    antes = [{"id": "P1", "name": "Uno", "tipo": "tym", "active": True}]
+    despues = [{"id": "P1", "name": "Uno", "tipo": "tym", "active": False}]
+    assert check_write("timia_admin_projects", antes, despues, role="tym_lead", user_id="u1",
+                       project_ids=["P1"], matrix=m, tym_projects={"P1"}) is not None
+
+
+def test_el_lider_tym_reparte_su_equipo():
+    m = _matriz()
+    antes = [{"id": "u2", "name": "Dos", "role": "tym_developer", "projectIds": []}]
+    despues = [{"id": "u2", "name": "Dos", "role": "tym_developer", "projectIds": ["P1"]}]
+    assert check_write("timia_admin_users", antes, despues, role="tym_lead", user_id="u1",
+                       project_ids=["P1"], matrix=m, tym_projects={"P1"}) is None
+
+
+def test_el_lider_tym_no_mete_gente_en_proyectos_que_no_son_suyos():
+    m = _matriz()
+    antes = [{"id": "u2", "name": "Dos", "role": "tym_developer", "projectIds": []}]
+    # MIGBD no es T&M: ni de lejos.
+    assert check_write("timia_admin_users", antes,
+                       [{"id": "u2", "name": "Dos", "role": "tym_developer", "projectIds": ["MIGBD"]}],
+                       role="tym_lead", user_id="u1", project_ids=["P1"], matrix=m,
+                       tym_projects={"P1"}) is not None
+    # P9 es T&M pero no es suyo.
+    assert check_write("timia_admin_users", antes,
+                       [{"id": "u2", "name": "Dos", "role": "tym_developer", "projectIds": ["P9"]}],
+                       role="tym_lead", user_id="u1", project_ids=["P1"], matrix=m,
+                       tym_projects={"P1", "P9"}) is not None
+
+
+def test_el_lider_tym_no_toca_el_rol_ni_da_de_alta_a_nadie():
+    m = _matriz()
+    antes = [{"id": "u2", "name": "Dos", "role": "tym_developer", "projectIds": ["P1"]}]
+    subir_rol = [{"id": "u2", "name": "Dos", "role": "account_manager", "projectIds": ["P1"]}]
+    assert check_write("timia_admin_users", antes, subir_rol, role="tym_lead", user_id="u1",
+                       project_ids=["P1"], matrix=m, tym_projects={"P1"}) is not None
+    alta = antes + [{"id": "u3", "name": "Tres", "role": "tym_developer", "projectIds": ["P1"]}]
+    assert check_write("timia_admin_users", antes, alta, role="tym_lead", user_id="u1",
+                       project_ids=["P1"], matrix=m, tym_projects={"P1"}) is not None
+
+
+def test_el_lider_tym_se_suma_al_frente_que_acaba_de_crear():
+    m = _matriz()
+    antes = [{"id": "u1", "name": "Uno", "role": "tym_lead", "projectIds": []}]
+    despues = [{"id": "u1", "name": "Uno", "role": "tym_lead", "projectIds": ["P2"]}]
+    # Todavía no pertenece a P2, pero lo creó él.
+    assert check_write("timia_admin_users", antes, despues, role="tym_lead", user_id="u1",
+                       project_ids=[], matrix=m, tym_projects={"P2"}, tym_owned={"P2"}) is None
+    # Sin haberlo creado, no.
+    assert check_write("timia_admin_users", antes, despues, role="tym_lead", user_id="u1",
+                       project_ids=[], matrix=m, tym_projects={"P2"}) is not None
+
+
+def test_el_desarrollador_tym_no_crea_ni_reparte():
+    m = _matriz()
+    antes = [{"id": "P1", "name": "Uno", "tipo": "tym", "active": True}]
+    assert check_write("timia_admin_projects", antes,
+                       antes + [{"id": "P2", "name": "Dos", "tipo": "tym", "active": True}],
+                       role="tym_developer", user_id="u1", project_ids=["P1"], matrix=m,
+                       tym_projects={"P1"}) is not None
+    u_antes = [{"id": "u2", "name": "Dos", "role": "tym_developer", "projectIds": []}]
+    assert check_write("timia_admin_users", u_antes,
+                       [{"id": "u2", "name": "Dos", "role": "tym_developer", "projectIds": ["P1"]}],
+                       role="tym_developer", user_id="u1", project_ids=["P1"], matrix=m,
+                       tym_projects={"P1"}) is not None

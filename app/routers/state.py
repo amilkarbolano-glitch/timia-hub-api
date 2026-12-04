@@ -78,10 +78,15 @@ async def put_key(key: str, body: PutBody, p: Principal = Depends(current_princi
         tym = {x["id"] for x in proyectos
                if isinstance(x, dict) and isinstance(x.get("id"), str) and x.get("tipo") == "tym"} \
             if isinstance(proyectos, list) else set()
+        # Los que creó este mismo usuario: puede sumarse a ellos y repartir su
+        # equipo aunque todavía no figuren en su propia lista de proyectos.
+        propios = {x["id"] for x in proyectos
+                   if isinstance(x, dict) and x.get("id") in tym and x.get("createdBy") == p.id} \
+            if isinstance(proyectos, list) else set()
         reason = check_write(key, old, body.value, role=normalize_role(user.get("role"), set(matrix)), user_id=p.id,
                              project_ids=list(user.get("projectIds", [])), matrix=matrix,
                              project_roles=project_roles if isinstance(project_roles, dict) else None,
-                             known_projects=known, tym_projects=tym)
+                             known_projects=known, tym_projects=tym, tym_owned=propios)
         if reason:
             raise HTTPException(status_code=403, detail=reason)
     await db.write_key(key, body.value, by=p.id)
