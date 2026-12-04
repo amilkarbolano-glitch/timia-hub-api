@@ -684,3 +684,17 @@ def test_el_referente_tecnico_monta_frentes_tym_pero_no_proyectos_cerrados():
                        antes + [{"id": "P3", "name": "Tres", "tipo": "cerrado", "active": True}],
                        role="tech_lead", user_id="u1", project_ids=["P1"], matrix=m,
                        tym_projects={"P1"}) is not None
+
+
+def test_el_creador_del_frente_puede_trabajar_en_el_antes_de_pertenecer():
+    m = _matriz()
+    antes = {"P2": {"projectId": "P2", "bloques": [], "tareas": [], "historial": {}}}
+    despues = {"P2": {"projectId": "P2", "bloques": ["b"], "tareas": [], "historial": {}}}
+    # Lo acaba de crear: todavía no figura en sus projectIds.
+    assert check_write("timia_tym_planes", antes, despues, role="tym_lead", user_id="u1",
+                       project_ids=[], matrix=m, known_projects={"P2"},
+                       tym_projects={"P2"}, tym_owned={"P2"}) is None
+    # Un frente T&M que no creó él y al que no pertenece sigue cerrado.
+    assert check_write("timia_tym_planes", antes, despues, role="tym_lead", user_id="u1",
+                       project_ids=[], matrix=m, known_projects={"P2"},
+                       tym_projects={"P2"}) is not None
