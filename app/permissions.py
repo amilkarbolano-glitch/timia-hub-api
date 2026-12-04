@@ -83,6 +83,8 @@ PERMISSIONS: dict[str, tuple[str, str]] = {
     "tym.assign":          ("Proyectos T&M", "Reasignar entregables, actividades y etapas"),
     "tym.work.view_all":   ("Proyectos T&M", "Ver el trabajo y los datos de cualquier integrante"),
     "tym.items.delete_any":("Proyectos T&M", "Eliminar entregables, actividades y etapas ajenos"),
+    "tym.projects.create": ("Proyectos T&M", "Crear proyectos T&M (solo de ese tipo)"),
+    "tym.team.assign":     ("Proyectos T&M", "Añadir y quitar personas ya registradas de sus proyectos T&M"),
     # Plan de trabajo
     "plan.view":           ("Plan de trabajo", "Ver el plan de trabajo"),
     "plan.edit_progress":  ("Plan de trabajo", "Marcar etapas, % de avance, asignados y Jira de actividades"),
@@ -168,13 +170,18 @@ DEFAULT_ROLE_PERMISSIONS: dict[str, list[str]] = {
     # Solo T&M. Sin plan, sin estimaciones, sin inventario, sin TR: nada del
     # resto de la plataforma. El líder además reasigna, ve el trabajo de todos
     # y puede borrar lo ajeno dentro de sus proyectos.
-    "tym_lead": ["tym.access", "tym.assign", "tym.work.view_all", "tym.items.delete_any"],
+    "tym_lead": ["tym.access", "tym.assign", "tym.work.view_all", "tym.items.delete_any",
+                 "tym.projects.create", "tym.team.assign"],
     "tym_developer": ["tym.access"],
 }
 
 # Colección → (permiso para escribir, alcance, opciones)
 KEY_RULES: dict[str, dict[str, Any]] = {
-    "timia_admin_users":      {"perm": "team.manage",       "scope": "global"},
+    # Con tym.team.assign se puede mover a gente ya registrada dentro de los
+    # proyectos T&M propios, y nada más: ni crear usuarios, ni borrarlos, ni
+    # tocarles el rol, ni meterlos en un proyecto que no sea T&M y suyo.
+    "timia_admin_users":      {"perm": "team.manage",       "scope": "global",
+                               "tym_team": "tym.team.assign"},
     "timia_access_requests":  {"perm": "team.manage",       "scope": "global"},
     "timia_project_roles":    {"perm": "team.manage",       "scope": "global"},
     # Administrar proyectos es global, pero renombrar el propio no debería serlo:
@@ -185,6 +192,9 @@ KEY_RULES: dict[str, dict[str, Any]] = {
     # ítem ES el proyecto, porque estos registros no llevan projectId.
     "timia_admin_projects":   {"perm": "projects.manage",   "scope": "global",
                                "partial": {"projects.rename": ["name"]},
+                               # Un líder T&M puede dar de alta frentes suyos, pero solo de
+                               # tipo "tym" y solo creándolos: ni editar ni archivar los ajenos.
+                               "tym_create": "tym.projects.create",
                                "item_is_project": True},
     "timia_role_permissions": {"perm": "roles.manage",      "scope": "global"},
     "timia_custom_roles":     {"perm": "roles.manage",      "scope": "global"},
@@ -390,13 +400,16 @@ def changed_items(old: Any, new: Any) -> list[tuple[str, Any, Any]]:
 
 def check_write(key: str, old: Any, new: Any, *, role: str, user_id: str, project_ids: list[str], matrix: dict[str, list[str]],
                 project_roles: dict[str, str] | None = None, known_projects: Iterable[str] | None = None,
-                tym_projects: Iterable[str] | None = None) -> str | None:
+                tym_projects: Iterable[str] | None = None,
+                tym_owned: Iterable[str] | None = None) -> str | None:
     """Devuelve None si la escritura está permitida; si no, el motivo.
     `role` es el rol base; `project_roles` ("userId:projectId" → rol) da el rol efectivo por proyecto.
     `known_projects` son los ids de proyecto que existen, para leer bien las keys
     de los proyectos cuyo id lleva un guion (ver project_of_object_key).
     `tym_projects` son los de tipo T&M: dentro de ellos las colecciones
-    compartidas se piden con tym.access (ver TYM_SHARED_KEYS)."""
+    compartidas se piden con tym.access (ver TYM_SHARED_KEYS).
+    `tym_owned` son los proyectos T&M que creó este mismo usuario: puede sumarse
+    a ellos aunque todavía no figuren en su lista de proyectos."""
     rule = rule_for(key)
     if rule is None:
         return None                                   # colecciones sin regla: cualquier usuario autenticado
@@ -406,6 +419,9 @@ def check_write(key: str, old: Any, new: Any, *, role: str, user_id: str, projec
         return None
     all_projects = has(matrix, role, "projects.view_all")
     tym = set(tym_projects or ())
+    # Lo que un líder T&M puede repartir: sus proyectos T&M, más los que acaba
+    # de crear y a los que todavía no pertenece.
+    tym_suyos = (tym & set(project_ids)) | (set(tym_owned or ()) & tym)
 
     def role_in(project: str | None) -> str:
         # El gerente de cuenta manda en todos los proyectos: no se le aplican overrides.
@@ -454,6 +470,35 @@ def check_write(key: str, old: Any, new: Any, *, role: str, user_id: str, projec
     if scope == "global":
         if full:
             return None
+
+        # Alta de proyectos T&M: crear, de tipo "tym", y nada más.
+        crear = rule.get("tym_create")
+        if crear and has(matrix, role, crear):
+            pendientes = []
+            for _id, before, after in diffs:
+                if before is None and isinstance(after, dict) and after.get("tipo") == "tym":
+                    continue                      # alta de un frente T&M: permitida
+                pendientes.append((_id, before, after))
+            if not pendientes:
+                return None
+            diffs = pendientes
+
+        # Reparto de equipo en los proyectos T&M propios: solo projectIds, y solo
+        # con ids de proyectos T&M a los que este usuario pertenece o que creó.
+        equipo = rule.get("tym_team")
+        if equipo and has(matrix, role, equipo):
+            for _id, before, after in diffs:
+                if not isinstance(before, dict) or not isinstance(after, dict):
+                    return "Dar de alta o eliminar personas requiere el permiso 'team.manage'"
+                cambiados = {f for f in set(before) | set(after) if before.get(f) != after.get(f)}
+                if cambiados - {"projectIds"}:
+                    return "Solo puedes cambiar a qué proyectos pertenece cada persona"
+                movidos = set(before.get("projectIds") or []) ^ set(after.get("projectIds") or [])
+                fuera = movidos - tym_suyos
+                if fuera:
+                    return f"Solo puedes mover personas entre tus proyectos T&M (sobra: {', '.join(sorted(fuera))})"
+            return None
+
         # Sin el permiso global, todavía puede quedar un cambio parcial permitido
         # proyecto por proyecto (hoy: renombrar el propio).
         partial = rule.get("partial", {})
