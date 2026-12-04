@@ -425,7 +425,8 @@ def check_write(key: str, old: Any, new: Any, *, role: str, user_id: str, projec
     tym = set(tym_projects or ())
     # Lo que un líder T&M puede repartir: sus proyectos T&M, más los que acaba
     # de crear y a los que todavía no pertenece.
-    tym_suyos = (tym & set(project_ids)) | (set(tym_owned or ()) & tym)
+    propios = set(tym_owned or ()) & tym
+    tym_suyos = (tym & set(project_ids)) | propios
 
     def role_in(project: str | None) -> str:
         # El gerente de cuenta manda en todos los proyectos: no se le aplican overrides.
@@ -465,7 +466,10 @@ def check_write(key: str, old: Any, new: Any, *, role: str, user_id: str, projec
                     changed = {f for f in set(before) | set(after) if before.get(f) != after.get(f)}
                     if not changed <= allowed_fields:
                         return f"Solo puedes cambiar {', '.join(sorted(allowed_fields))} (requiere '{perm_item}' para más)"
-                if proj and not all_projects and proj not in project_ids:
+                # Quien montó el frente T&M pertenece a él por definición: a un
+                # proyecto recién creado todavía no pertenece nadie, y sin esto su
+                # propio creador no podría ni escribir la primera tarea.
+                if proj and not all_projects and proj not in project_ids and proj not in propios:
                     return f"No tienes acceso al proyecto {proj}"
         return None
 
