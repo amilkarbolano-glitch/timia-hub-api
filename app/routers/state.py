@@ -73,10 +73,15 @@ async def put_key(key: str, body: PutBody, p: Principal = Depends(current_princi
         proyectos = await db.read_key("timia_admin_projects") or []
         known = {x["id"] for x in proyectos if isinstance(x, dict) and isinstance(x.get("id"), str)} if isinstance(proyectos, list) else set()
         known |= {x for x in user.get("projectIds", []) if isinstance(x, str)}
+        # Los proyectos T&M: dentro de ellos el plan y el tablero se escriben con
+        # tym.access, no con los permisos del plan clásico (ver TYM_SHARED_KEYS).
+        tym = {x["id"] for x in proyectos
+               if isinstance(x, dict) and isinstance(x.get("id"), str) and x.get("tipo") == "tym"} \
+            if isinstance(proyectos, list) else set()
         reason = check_write(key, old, body.value, role=normalize_role(user.get("role"), set(matrix)), user_id=p.id,
                              project_ids=list(user.get("projectIds", [])), matrix=matrix,
                              project_roles=project_roles if isinstance(project_roles, dict) else None,
-                             known_projects=known)
+                             known_projects=known, tym_projects=tym)
         if reason:
             raise HTTPException(status_code=403, detail=reason)
     await db.write_key(key, body.value, by=p.id)
