@@ -1,6 +1,8 @@
 """Permisos sobre el dataset del piloto: MIGBD con Rodolfo (gerente), Juan (PM), Amilkar/Juliana (líderes), Santiago (dev)."""
 from conftest import login
 
+from app.permissions import check_write, effective_matrix, has
+
 
 def get(c, key):
     r = c.get(f"/api/state/{key}")
@@ -517,3 +519,66 @@ def test_rol_por_proyecto_manda_sobre_el_base():
     # Developer de base, pero tech_lead asignado en MIGBD: puede renombrarlo.
     assert _check(_con({"MIGBD": "Migración de BD"}), role="developer",
                   project_roles={"u1:MIGBD": "tech_lead"}) is None
+
+
+# ── Proyectos T&M ───────────────────────────────────────────────────────────
+# Lo que se quiere comprobar: un rol de T&M entra a su módulo y a nada más, y
+# el resto de la plataforma le sigue estando cerrado aunque comparta colección.
+
+def _matriz():
+    return effective_matrix(None)
+
+
+def test_tym_developer_no_tiene_nada_fuera_de_tym():
+    m = _matriz()
+    assert has(m, "tym_developer", "tym.access")
+    for perm in ("plan.view", "plan.edit_progress", "estimaciones.edit", "inventario.view",
+                 "tr.view", "tasks.manage", "fabrica.view", "bitacora.view", "projects.manage"):
+        assert not has(m, "tym_developer", perm), perm
+
+
+def test_tym_lead_reasigna_y_borra_pero_sigue_sin_el_plan():
+    m = _matriz()
+    for perm in ("tym.access", "tym.assign", "tym.work.view_all", "tym.items.delete_any"):
+        assert has(m, "tym_lead", perm), perm
+    assert not has(m, "tym_lead", "plan.edit_progress")
+    assert not has(m, "tym_lead", "estimaciones.edit")
+
+
+def test_el_seguimiento_tym_se_escribe_con_tym_access():
+    m = _matriz()
+    antes = {"P1": {"projectId": "P1", "bloques": [], "tareas": [], "historial": {}}}
+    despues = {"P1": {"projectId": "P1", "bloques": ["b"], "tareas": [], "historial": {}}}
+    assert check_write("timia_tym_planes", antes, despues, role="tym_developer", user_id="u1",
+                       project_ids=["P1"], matrix=m, known_projects={"P1"}, tym_projects={"P1"}) is None
+
+
+def test_en_un_proyecto_tym_el_plan_se_escribe_con_tym_access():
+    m = _matriz()
+    antes = {"P1": {"projectId": "P1", "entregables": []}}
+    despues = {"P1": {"projectId": "P1", "entregables": [{"id": "e1", "label": "Nuevo"}]}}
+    # Dentro del proyecto T&M sí, porque manda tym.access…
+    assert check_write("timia_plan_configs", antes, despues, role="tym_developer", user_id="u1",
+                       project_ids=["P1"], matrix=m, known_projects={"P1"}, tym_projects={"P1"}) is None
+    # …y en un proyecto que no es T&M vuelve a pedir estimaciones.edit.
+    assert check_write("timia_plan_configs", antes, despues, role="tym_developer", user_id="u1",
+                       project_ids=["P1"], matrix=m, known_projects={"P1"}, tym_projects=set()) is not None
+
+
+def test_el_tablero_de_un_proyecto_tym_no_pide_tasks_manage():
+    m = _matriz()
+    antes = []
+    despues = [{"id": "tym:P1:etapa:x", "projectId": "P1", "title": "Etapa", "status": "backlog"}]
+    assert check_write("timia_kanban_tasks", antes, despues, role="tym_developer", user_id="u1",
+                       project_ids=["P1"], matrix=m, known_projects={"P1"}, tym_projects={"P1"}) is None
+    # Fuera de un proyecto T&M, crear una tarea sigue pidiendo tasks.manage.
+    assert check_write("timia_kanban_tasks", antes, despues, role="tym_developer", user_id="u1",
+                       project_ids=["P1"], matrix=m, known_projects={"P1"}, tym_projects=set()) is not None
+
+
+def test_un_rol_tym_no_entra_a_un_proyecto_que_no_tiene_asignado():
+    m = _matriz()
+    antes = {"P9": {"projectId": "P9", "bloques": [], "tareas": [], "historial": {}}}
+    despues = {"P9": {"projectId": "P9", "bloques": ["b"], "tareas": [], "historial": {}}}
+    assert check_write("timia_tym_planes", antes, despues, role="tym_lead", user_id="u1",
+                       project_ids=["P1"], matrix=m, known_projects={"P9"}, tym_projects={"P9"}) is not None
