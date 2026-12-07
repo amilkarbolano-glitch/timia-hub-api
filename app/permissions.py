@@ -85,6 +85,7 @@ PERMISSIONS: dict[str, tuple[str, str]] = {
     "tym.items.delete_any":("Proyectos T&M", "Eliminar entregables, actividades y etapas ajenos"),
     "tym.projects.create": ("Proyectos T&M", "Crear proyectos T&M (solo de ese tipo)"),
     "tym.team.assign":     ("Proyectos T&M", "Añadir y quitar personas ya registradas de sus proyectos T&M"),
+    "tym.roles.manage":    ("Proyectos T&M", "Editar los permisos de los roles T&M"),
     # Plan de trabajo
     "plan.view":           ("Plan de trabajo", "Ver el plan de trabajo"),
     "plan.edit_progress":  ("Plan de trabajo", "Marcar etapas, % de avance, asignados y Jira de actividades"),
@@ -147,7 +148,7 @@ DEFAULT_ROLE_PERMISSIONS: dict[str, list[str]] = {
         # No crea proyectos cerrados —eso sigue siendo del PM— pero sí monta sus
         # frentes T&M y reparte su equipo: un frente T&M es ligero y lo lleva
         # quien está en el día a día.
-        "tym.projects.create", "tym.team.assign",
+        "tym.projects.create", "tym.team.assign", "tym.roles.manage",
         "plan.view", "plan.edit_progress", "plan.manage_issues", "plan.export",
         "estimaciones.view", "estimaciones.edit",
         "tasks.view", "tasks.manage", "tasks.update_status", "tasks.assign", "tasks.comment", "tasks.link",
@@ -175,7 +176,7 @@ DEFAULT_ROLE_PERMISSIONS: dict[str, list[str]] = {
     # resto de la plataforma. El líder además reasigna, ve el trabajo de todos
     # y puede borrar lo ajeno dentro de sus proyectos.
     "tym_lead": ["tym.access", "tym.assign", "tym.work.view_all", "tym.items.delete_any",
-                 "tym.projects.create", "tym.team.assign"],
+                 "tym.projects.create", "tym.team.assign", "tym.roles.manage"],
     "tym_developer": ["tym.access"],
 }
 
@@ -200,7 +201,11 @@ KEY_RULES: dict[str, dict[str, Any]] = {
                                # tipo "tym" y solo creándolos: ni editar ni archivar los ajenos.
                                "tym_create": "tym.projects.create",
                                "item_is_project": True},
-    "timia_role_permissions": {"perm": "roles.manage",      "scope": "global"},
+    # Los roles T&M se gestionan aparte: quien tenga tym.roles.manage puede
+    # tocar esos dos roles y nada más, ni siquiera para darles un permiso que
+    # no sea del módulo.
+    "timia_role_permissions": {"perm": "roles.manage",      "scope": "global",
+                               "tym_roles": "tym.roles.manage"},
     "timia_custom_roles":     {"perm": "roles.manage",      "scope": "global"},
     "timia_ans_config":       {"perm": "config.manage",     "scope": "global"},
     "timia_bbva_ans_config":  {"perm": "config.manage",     "scope": "global"},
@@ -266,6 +271,9 @@ PREFIX_RULES: list[tuple[str, dict[str, Any]]] = [
 # Colecciones que el módulo T&M comparte con el resto de la plataforma. Dentro
 # de un proyecto de tipo T&M el permiso que manda es tym.access; fuera de él,
 # la regla normal de la colección sigue intacta.
+# Los dos roles que viven enteros dentro del módulo T&M.
+TYM_ROLES: tuple[str, ...] = ("tym_lead", "tym_developer")
+
 TYM_SHARED_KEYS: dict[str, str] = {
     "timia_plan_configs": "tym.access",
     "timia_kanban_tasks": "tym.access",
@@ -490,6 +498,32 @@ def check_write(key: str, old: Any, new: Any, *, role: str, user_id: str, projec
             if not pendientes:
                 return None
             diffs = pendientes
+
+        # Los roles del módulo T&M: solo esos dos, y solo con permisos tym.*.
+        roles_tym = rule.get("tym_roles")
+        if roles_tym and has(matrix, role, roles_tym):
+            for _id, before, after in diffs:
+                if _id in TYM_ROLES:
+                    lista = after if isinstance(after, list) else []
+                    fuera = [str(x) for x in lista if not (isinstance(x, str) and x.startswith("tym."))]
+                    if fuera:
+                        return ("Un rol T&M solo puede llevar permisos del módulo "
+                                f"(sobra: {', '.join(sorted(fuera))})")
+                    continue
+                if _id == "_catalog":
+                    # El catálogo guardado decide qué permiso sigue su defecto y
+                    # cuál no: quitar de ahí cambiaría roles ajenos sin tocarlos.
+                    antes = set(before) if isinstance(before, list) else set()
+                    despues = set(after) if isinstance(after, list) else set()
+                    if antes - despues:
+                        return "No puedes quitar permisos del catálogo guardado"
+                    ajenos = [str(x) for x in (despues - antes)
+                              if not (isinstance(x, str) and x.startswith("tym."))]
+                    if ajenos:
+                        return f"Solo puedes añadir permisos T&M al catálogo (sobra: {', '.join(sorted(ajenos))})"
+                    continue
+                return f"Solo puedes cambiar los roles de T&M (intentaste cambiar '{_id}')"
+            return None
 
         # Reparto de equipo en los proyectos T&M propios: solo projectIds, y solo
         # con ids de proyectos T&M a los que este usuario pertenece o que creó.

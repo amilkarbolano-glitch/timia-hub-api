@@ -698,3 +698,60 @@ def test_el_creador_del_frente_puede_trabajar_en_el_antes_de_pertenecer():
     assert check_write("timia_tym_planes", antes, despues, role="tym_lead", user_id="u1",
                        project_ids=[], matrix=m, known_projects={"P2"},
                        tym_projects={"P2"}) is not None
+
+
+# ── Los roles T&M se gestionan aparte ───────────────────────────────────────
+
+def _matriz_guardada():
+    return {"tym_lead": ["tym.access", "tym.assign"], "tym_developer": ["tym.access"],
+            "developer": ["tasks.view"], "_catalog": ["tasks.view", "tym.access", "tym.assign"]}
+
+
+def test_el_lider_tym_edita_los_roles_de_su_modulo():
+    m = _matriz()
+    antes = _matriz_guardada()
+    despues = {**antes, "tym_developer": ["tym.access", "tym.assign"]}
+    assert check_write("timia_role_permissions", antes, despues, role="tym_lead", user_id="u1",
+                       project_ids=[], matrix=m) is None
+
+
+def test_el_lider_tym_no_le_cuela_un_permiso_de_fuera_a_un_rol_tym():
+    m = _matriz()
+    antes = _matriz_guardada()
+    despues = {**antes, "tym_lead": ["tym.access", "projects.manage"]}
+    assert check_write("timia_role_permissions", antes, despues, role="tym_lead", user_id="u1",
+                       project_ids=[], matrix=m) is not None
+
+
+def test_el_lider_tym_no_toca_los_roles_de_siempre():
+    m = _matriz()
+    antes = _matriz_guardada()
+    despues = {**antes, "developer": ["tasks.view", "projects.manage"]}
+    assert check_write("timia_role_permissions", antes, despues, role="tym_lead", user_id="u1",
+                       project_ids=[], matrix=m) is not None
+
+
+def test_el_lider_tym_amplia_el_catalogo_pero_solo_con_permisos_tym():
+    m = _matriz()
+    antes = _matriz_guardada()
+    # Añadir un permiso T&M al catálogo guardado: necesario para que quitar uno
+    # de un rol T&M se mantenga en lugar de volver al defecto.
+    ok = {**antes, "_catalog": antes["_catalog"] + ["tym.team.assign"]}
+    assert check_write("timia_role_permissions", antes, ok, role="tym_lead", user_id="u1",
+                       project_ids=[], matrix=m) is None
+    # Meter uno ajeno, no.
+    mal = {**antes, "_catalog": antes["_catalog"] + ["projects.manage"]}
+    assert check_write("timia_role_permissions", antes, mal, role="tym_lead", user_id="u1",
+                       project_ids=[], matrix=m) is not None
+    # Y quitar del catálogo tampoco: cambiaría cómo resuelven otros roles.
+    quitar = {**antes, "_catalog": ["tasks.view"]}
+    assert check_write("timia_role_permissions", antes, quitar, role="tym_lead", user_id="u1",
+                       project_ids=[], matrix=m) is not None
+
+
+def test_el_desarrollador_tym_no_edita_roles():
+    m = _matriz()
+    antes = _matriz_guardada()
+    despues = {**antes, "tym_developer": ["tym.access", "tym.assign"]}
+    assert check_write("timia_role_permissions", antes, despues, role="tym_developer", user_id="u1",
+                       project_ids=[], matrix=m) is not None
