@@ -4,7 +4,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 
-from .. import db
+from .. import accesos, db
 from ..config import settings
 from ..permissions import effective_matrix, normalize_role
 from ..security import (Principal, clear_session_cookie, create_session_token, current_principal, public_user,
@@ -36,11 +36,13 @@ async def auth_config():
             "demo": settings.ALLOW_DEMO_LOGIN, "allowedDomains": settings.ALLOWED_EMAIL_DOMAINS}
 
 
-async def _login_with_email(email: str, provider: str, response: Response, name: str = ""):
+async def _login_with_email(email: str, provider: str, response: Response, request: Request | None = None, name: str = ""):
     """Autenticado por Google ≠ autorizado: el correo debe existir y estar activo en timia_admin_users.
     Si es del dominio permitido pero no está registrado, queda como solicitud de acceso pendiente."""
     email = email.strip().lower()
     if settings.ALLOWED_EMAIL_DOMAINS and email.split("@")[-1] not in settings.ALLOWED_EMAIL_DOMAINS:
+        accesos.anotar_sesion(request, evento="entrar", email=email, proveedor=provider,
+                              resultado="denegado", motivo="dominio no permitido")
         raise HTTPException(status_code=403, detail=f"Solo se permiten cuentas de {', '.join(settings.ALLOWED_EMAIL_DOMAINS)}")
     user = await db.find_user_by_email(email)
     if not user and settings.BOOTSTRAP_ADMIN_EMAIL == email and await db.count_users() == 0:
@@ -49,9 +51,12 @@ async def _login_with_email(email: str, provider: str, response: Response, name:
         print(f"[bootstrap] usuario inicial creado: {email} (gerente de cuenta)")
     if not user:
         req = await db.upsert_access_request(email, name, provider)
+        accesos.anotar_sesion(request, evento="entrar", email=email, proveedor=provider,
+                              resultado="denegado", motivo="cuenta no registrada")
         raise HTTPException(status_code=403, detail={"code": "pending_approval", "email": email, "requestedAt": req.get("requestedAt"),
                                                      "message": f"{email} aún no tiene acceso a Timia Hub. Tu solicitud quedó registrada; un PM o el gerente de cuenta debe aprobarla en Administración › Solicitudes."})
     set_session_cookie(response, create_session_token(user, provider))
+    accesos.anotar_sesion(request, evento="entrar", email=email, proveedor=provider, actor_id=str(user.get("id", "")))
     return {"user": public_user(user), "provider": provider}
 
 
@@ -66,11 +71,13 @@ async def login_firebase(body: FirebaseBody, request: Request, response: Respons
         from google.oauth2 import id_token
         info = id_token.verify_firebase_token(body.idToken, g_requests.Request(), audience=settings.FIREBASE_PROJECT_ID, clock_skew_in_seconds=10)
     except Exception:
+        accesos.anotar_sesion(request, evento="entrar", proveedor="firebase",
+                              resultado="denegado", motivo="token inválido o expirado")
         raise HTTPException(status_code=401, detail="Token de Firebase inválido o expirado")
     email = str(info.get("email", "")).lower()
     if not email or not info.get("email_verified", False):
         raise HTTPException(status_code=401, detail="Correo no verificado por el proveedor")
-    return await _login_with_email(email, "firebase", response, name=str(info.get("name", "")))
+    return await _login_with_email(email, "firebase", response, request, name=str(info.get("name", "")))
 
 
 @router.post("/google")
@@ -83,11 +90,13 @@ async def login_google(body: GoogleBody, request: Request, response: Response):
         from google.oauth2 import id_token
         info = id_token.verify_oauth2_token(body.credential, g_requests.Request(), settings.GOOGLE_CLIENT_ID, clock_skew_in_seconds=10)
     except Exception:
+        accesos.anotar_sesion(request, evento="entrar", proveedor="google",
+                              resultado="denegado", motivo="token inválido o expirado")
         raise HTTPException(status_code=401, detail="Token de Google inválido o expirado")
     email = str(info.get("email", "")).lower()
     if not info.get("email_verified", False) or not email:
         raise HTTPException(status_code=401, detail="Correo de Google no verificado")
-    return await _login_with_email(email, "google", response, name=str(info.get("name", "")))
+    return await _login_with_email(email, "google", response, request, name=str(info.get("name", "")))
 
 
 @router.get("/demo-accounts")
@@ -106,11 +115,17 @@ async def login_demo(body: DemoBody, request: Request, response: Response):
     """Login sin contraseña con una cuenta del panel. Solo si ALLOW_DEMO_LOGIN (por defecto: cuando no hay Google)."""
     rate_limit(request)
     if not settings.ALLOW_DEMO_LOGIN:
+        accesos.anotar_sesion(request, evento="entrar", proveedor="demo",
+                              resultado="denegado", motivo="acceso demo desactivado")
         raise HTTPException(status_code=403, detail="El acceso demo está desactivado; inicia sesión con Google")
     user = await db.find_user_by_id(body.userId)
     if not user:
+        accesos.anotar_sesion(request, evento="entrar", proveedor="demo", actor_id=str(body.userId),
+                              resultado="denegado", motivo="usuario no encontrado o inactivo")
         raise HTTPException(status_code=404, detail="Usuario no encontrado o inactivo")
     set_session_cookie(response, create_session_token(user, "demo"))
+    accesos.anotar_sesion(request, evento="entrar", email=str(user.get("email", "")), proveedor="demo",
+                          actor_id=str(user.get("id", "")))
     return {"user": public_user(user), "provider": "demo"}
 
 
@@ -127,6 +142,8 @@ async def me(p: Principal = Depends(current_principal)):
 
 
 @router.post("/logout")
-async def logout(response: Response):
+async def logout(request: Request, response: Response):
+    ident = accesos.identidad(request)
     clear_session_cookie(response)
+    accesos.anotar_sesion(request, evento="salir", email=ident["actorEmail"], actor_id=ident["actorId"])
     return {"ok": True}
