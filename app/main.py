@@ -21,7 +21,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 from . import cortes as svc_cortes
-from . import db
+from . import audit, db
 from .config import settings
 from .routers import auth, cortes, state, tr, notas_img
 
@@ -46,6 +46,7 @@ app.include_router(notas_img.router)
 async def startup():
     db.connect()
     await db.db()[db.KV].create_index("updatedAt")
+    await audit.preparar()
     if settings._ephemeral_secret:
         print("[auth] SESSION_SECRET no definido: las sesiones caducan al reiniciar la API. Defínelo en producción.")
     print(f"[auth] google={'sí' if settings.GOOGLE_CLIENT_ID else 'no'} · demo={'sí' if settings.ALLOW_DEMO_LOGIN else 'no'}")

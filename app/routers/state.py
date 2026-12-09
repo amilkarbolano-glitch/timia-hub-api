@@ -3,10 +3,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
-from .. import db
+from .. import audit, db
 from ..permissions import (CUSTOM_ROLES_KEY, DEFAULT_ROLE_PERMISSIONS, PERMISSIONS, ROLE_LABELS,
                            check_write, custom_roles, effective_matrix, filter_state, normalize_role,
                            reinyectar_oculto)
@@ -55,24 +55,49 @@ async def contexto_lectura(p: Principal) -> dict[str, Any]:
     }
 
 
+def origen(request: Request) -> str:
+    """La IP de quien pide. Detrás de CloudFront/ALB la real va en el encabezado."""
+    reenviada = request.headers.get("x-forwarded-for", "")
+    return (reenviada.split(",")[0].strip() if reenviada else "") or (request.client.host if request.client else "")
+
+
+async def anotar(request: Request, p: Principal, accion: str, *, key: str | None = None,
+                 resultado: str = "ok", motivo: str = "") -> None:
+    """Anota el acceso con los datos del actor. Nunca interrumpe la petición."""
+    user = {}
+    if p.kind == "user":
+        try:
+            user = await db.find_user_by_id(p.id) or {}
+        except Exception:                        # noqa: BLE001 — la bitácora no manda
+            user = {}
+    await audit.registrar(accion=accion, actor_id=p.id, actor_email=str(user.get("email", "")),
+                          actor_role=str(user.get("role", "") or p.role), key=key,
+                          resultado=resultado, motivo=motivo, ip=origen(request))
+
+
 @router.get("/state")
-async def get_state(p: Principal = Depends(current_principal)):
+async def get_state(request: Request, p: Principal = Depends(current_principal)):
     data = {k: await db.read_key(k) for k in await db.list_keys()}
+    await anotar(request, p, audit.LECTURA_ESTADO)
     if p.kind != "user":
         return data                                   # servicio con API key: sin recorte
     return filter_state(data, **await contexto_lectura(p))
 
 
 @router.get("/state/{key}")
-async def get_key(key: str, p: Principal = Depends(current_principal)):
+async def get_key(key: str, request: Request, p: Principal = Depends(current_principal)):
     v = await db.read_key(valid_key(key))
     if v is None:
         raise HTTPException(status_code=404, detail="key no encontrada")
     if p.kind != "user":
+        await anotar(request, p, audit.LECTURA_KEY, key=key)
         return v
     filtrado = filter_state({key: v}, **await contexto_lectura(p))
     if key not in filtrado:
+        await anotar(request, p, audit.LECTURA_KEY, key=key, resultado="denegado",
+                     motivo="Sin acceso a esta colección")
         raise HTTPException(status_code=403, detail="No tienes acceso a esta colección")
+    await anotar(request, p, audit.LECTURA_KEY, key=key)
     return filtrado[key]
 
 
@@ -96,7 +121,7 @@ async def permissions(p: Principal = Depends(current_principal)):
 
 @router.put("/state/{key}")
 @router.post("/state/{key}")          # alias para navigator.sendBeacon
-async def put_key(key: str, body: PutBody, p: Principal = Depends(current_principal)):
+async def put_key(key: str, body: PutBody, request: Request, p: Principal = Depends(current_principal)):
     valid_key(key)
     valor = body.value
     if p.kind == "user":
@@ -132,14 +157,17 @@ async def put_key(key: str, body: PutBody, p: Principal = Depends(current_princi
                              project_roles=project_roles if isinstance(project_roles, dict) else None,
                              known_projects=known, tym_projects=tym, tym_owned=propios)
         if reason:
+            await anotar(request, p, audit.ESCRITURA, key=key, resultado="denegado", motivo=reason)
             raise HTTPException(status_code=403, detail=reason)
     await db.write_key(key, valor, by=p.id)
+    await anotar(request, p, audit.ESCRITURA, key=key)
     return {"key": key, "updatedAt": db.now_iso()}
 
 
 @router.delete("/state/{key}")
-async def delete_key(key: str, p: Principal = Depends(require_role("account_manager", "pm"))):
+async def delete_key(key: str, request: Request, p: Principal = Depends(require_role("account_manager", "pm"))):
     await db.delete_key(valid_key(key))
+    await anotar(request, p, audit.BORRADO, key=key)
     return {"key": key, "deleted": True}
 
 
@@ -151,3 +179,30 @@ async def keys(p: Principal = Depends(current_principal)):
 @router.post("/seed")
 async def seed(force: bool = Query(default=False), p: Principal = Depends(require_role("account_manager", "pm"))):
     return await db.seed_from_file(force)
+
+
+@router.get("/audit")
+async def leer_auditoria(request: Request,
+                         limite: int = Query(200, ge=1, le=1000),
+                         actor: str = Query(""),
+                         accion: str = Query(""),
+                         desde: str = Query(""),
+                         hasta: str = Query(""),
+                         p: Principal = Depends(current_principal)):
+    """La bitácora de accesos. Pide el permiso `audit.view`.
+
+    Consultar la bitácora también se anota: quién mira quién es exactamente la
+    clase de pregunta que esta pantalla tiene que poder responder sobre sí
+    misma."""
+    if p.kind == "user":
+        matrix = await current_matrix()
+        user = await db.find_user_by_id(p.id)
+        if not user:
+            raise HTTPException(status_code=401, detail="Sesión inválida")
+        rol = normalize_role(user.get("role"), set(matrix))
+        if "audit.view" not in matrix.get(rol, []):
+            await anotar(request, p, audit.LECTURA_KEY, key="_auditoria",
+                         resultado="denegado", motivo="Requiere el permiso 'audit.view'")
+            raise HTTPException(status_code=403, detail="Requiere el permiso 'audit.view'")
+    await anotar(request, p, audit.LECTURA_KEY, key="_auditoria")
+    return await audit.consultar(limite=limite, actor_id=actor, accion=accion, desde=desde, hasta=hasta)
