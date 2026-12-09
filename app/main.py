@@ -17,11 +17,13 @@ from __future__ import annotations
 
 import asyncio
 
-from fastapi import FastAPI, HTTPException
+import time
+
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from . import cortes as svc_cortes
-from . import audit, db
+from . import accesos, audit, db
 from .config import settings
 from .routers import auth, cortes, state, tr, notas_img
 
@@ -30,6 +32,23 @@ app = FastAPI(title="Timia Hub API", version="2.0.0", docs_url="/docs", redoc_ur
 if settings.CORS_ORIGINS:
     # Solo hace falta cuando el front NO está detrás del mismo nginx (cookies ⇒ credentials + orígenes explícitos)
     app.add_middleware(CORSMiddleware, allow_origins=settings.CORS_ORIGINS, allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+
+
+@app.middleware("http")
+async def rastro_de_accesos(request: Request, call_next):
+    """Anota toda petición que entra: quién, desde dónde y con qué resultado.
+
+    El rastro se escribe en segundo plano (ver `accesos.py`): la respuesta no
+    espera a la base, y si la base falla la petición ya se contestó."""
+    inicio = time.perf_counter()
+    try:
+        respuesta = await call_next(request)
+    except Exception:
+        accesos.anotar_peticion(request, 500, (time.perf_counter() - inicio) * 1000)
+        raise
+    accesos.anotar_peticion(request, respuesta.status_code, (time.perf_counter() - inicio) * 1000)
+    return respuesta
+
 
 app.include_router(auth.router)
 app.include_router(state.router)
@@ -47,6 +66,7 @@ async def startup():
     db.connect()
     await db.db()[db.KV].create_index("updatedAt")
     await audit.preparar()
+    await accesos.preparar()
     if settings._ephemeral_secret:
         print("[auth] SESSION_SECRET no definido: las sesiones caducan al reiniciar la API. Defínelo en producción.")
     print(f"[auth] google={'sí' if settings.GOOGLE_CLIENT_ID else 'no'} · demo={'sí' if settings.ALLOW_DEMO_LOGIN else 'no'}")
