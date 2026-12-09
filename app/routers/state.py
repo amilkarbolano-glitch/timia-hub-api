@@ -8,7 +8,8 @@ from pydantic import BaseModel
 
 from .. import db
 from ..permissions import (CUSTOM_ROLES_KEY, DEFAULT_ROLE_PERMISSIONS, PERMISSIONS, ROLE_LABELS,
-                           check_write, custom_roles, effective_matrix, normalize_role)
+                           check_write, custom_roles, effective_matrix, filter_state, normalize_role,
+                           reinyectar_oculto)
 from ..security import Principal, current_principal, require_role
 
 router = APIRouter(prefix="/api", tags=["state"])
@@ -24,9 +25,42 @@ def valid_key(key: str) -> str:
     return key
 
 
+async def contexto_lectura(p: Principal) -> dict[str, Any]:
+    """Con qué identidad se filtra la lectura de este usuario.
+
+    El rol y los proyectos salen de la base, no del token: una sesión abierta
+    hace ocho horas no puede seguir leyendo con los privilegios que tenía
+    cuando se emitió. Es la misma política que ya aplica `put_key`."""
+    user = await db.find_user_by_id(p.id)
+    if not user:
+        raise HTTPException(status_code=401, detail="Sesión inválida")
+    matrix = await current_matrix()
+    proyectos = await db.read_key("timia_admin_projects") or []
+    known = {x["id"] for x in proyectos
+             if isinstance(x, dict) and isinstance(x.get("id"), str)} if isinstance(proyectos, list) else set()
+    known |= {x for x in user.get("projectIds", []) if isinstance(x, str)}
+    # Quien montó un frente T&M pertenece a él aunque todavía no figure en su
+    # lista de proyectos: si no, no vería lo que acaba de crear.
+    propios = {x["id"] for x in proyectos
+               if isinstance(x, dict) and isinstance(x.get("id"), str)
+               and x.get("tipo") == "tym" and x.get("createdBy") == p.id} \
+        if isinstance(proyectos, list) else set()
+    return {
+        "role": normalize_role(user.get("role"), set(matrix)),
+        "user_id": p.id,
+        "project_ids": list(user.get("projectIds", [])),
+        "matrix": matrix,
+        "known_projects": known,
+        "tym_owned": propios,
+    }
+
+
 @router.get("/state")
 async def get_state(p: Principal = Depends(current_principal)):
-    return {k: await db.read_key(k) for k in await db.list_keys()}
+    data = {k: await db.read_key(k) for k in await db.list_keys()}
+    if p.kind != "user":
+        return data                                   # servicio con API key: sin recorte
+    return filter_state(data, **await contexto_lectura(p))
 
 
 @router.get("/state/{key}")
@@ -34,7 +68,12 @@ async def get_key(key: str, p: Principal = Depends(current_principal)):
     v = await db.read_key(valid_key(key))
     if v is None:
         raise HTTPException(status_code=404, detail="key no encontrada")
-    return v
+    if p.kind != "user":
+        return v
+    filtrado = filter_state({key: v}, **await contexto_lectura(p))
+    if key not in filtrado:
+        raise HTTPException(status_code=403, detail="No tienes acceso a esta colección")
+    return filtrado[key]
 
 
 async def current_matrix() -> dict[str, list[str]]:
@@ -59,11 +98,16 @@ async def permissions(p: Principal = Depends(current_principal)):
 @router.post("/state/{key}")          # alias para navigator.sendBeacon
 async def put_key(key: str, body: PutBody, p: Principal = Depends(current_principal)):
     valid_key(key)
+    valor = body.value
     if p.kind == "user":
         user = await db.find_user_by_id(p.id)
         if not user:
             raise HTTPException(status_code=401, detail="Sesión inválida")
         old = await db.read_key(key)
+        # Desde que la lectura va acotada, lo que manda el front es solo su
+        # parte de la colección: lo que no pudo ver se repone antes de juzgar
+        # el cambio, para que un recorte de lectura no borre datos ajenos.
+        valor = reinyectar_oculto(key, old, valor, **await contexto_lectura(p))
         project_roles = await db.read_key("timia_project_roles") or {}
         matrix = await current_matrix()
         # Los ids de proyecto que existen: hacen falta para leer bien las keys de
@@ -83,13 +127,13 @@ async def put_key(key: str, body: PutBody, p: Principal = Depends(current_princi
         propios = {x["id"] for x in proyectos
                    if isinstance(x, dict) and x.get("id") in tym and x.get("createdBy") == p.id} \
             if isinstance(proyectos, list) else set()
-        reason = check_write(key, old, body.value, role=normalize_role(user.get("role"), set(matrix)), user_id=p.id,
+        reason = check_write(key, old, valor, role=normalize_role(user.get("role"), set(matrix)), user_id=p.id,
                              project_ids=list(user.get("projectIds", [])), matrix=matrix,
                              project_roles=project_roles if isinstance(project_roles, dict) else None,
                              known_projects=known, tym_projects=tym, tym_owned=propios)
         if reason:
             raise HTTPException(status_code=403, detail=reason)
-    await db.write_key(key, body.value, by=p.id)
+    await db.write_key(key, valor, by=p.id)
     return {"key": key, "updatedAt": db.now_iso()}
 
 

@@ -577,3 +577,181 @@ def check_write(key: str, old: Any, new: Any, *, role: str, user_id: str, projec
         return None
 
     return None
+
+
+# ─── Alcance de LECTURA ──────────────────────────────────────────────────────
+#
+# `GET /api/state` devolvía la base entera a cualquier sesión válida. Bastaba
+# con tener cuenta —la que fuera— para bajarse los planes, la bitácora, las
+# imputaciones y los hilos de correo de proyectos ajenos, y el front además lo
+# deja todo escrito en el navegador. Las escrituras llevaban tiempo acotadas;
+# las lecturas no.
+#
+# Se filtra con las mismas piezas que la escritura (`KEY_RULES`,
+# `project_of_item`, `project_of_object_key`) para que no haya dos motores que
+# puedan contradecirse: el día que uno aprenda algo, el otro lo sabe también.
+#
+# Dos criterios, a propósito conservadores:
+#
+#   · Una colección con `scope: "project"` se recorta a los proyectos visibles.
+#     Si de un ítem no se puede deducir a qué proyecto pertenece, se conserva.
+#     Ocultar por las dudas rompe pantallas sin avisar, y estas estructuras
+#     llevan su proyecto encima salvo en datos muy viejos.
+#   · `READ_RULES` marca lo que además exige un permiso para ser leído.
+#
+# Lo que NO se recorta y es deliberado: `timia_admin_users` sigue completo.
+# Hace falta en todas partes para pintar nombres y avatares, y recortarle
+# campos es la forma más rápida de romper media aplicación por un dato que
+# dentro de la empresa ya es público.
+
+READ_RULES: dict[str, str] = {
+    # Solicitudes de acceso de otras personas: quién pidió entrar, con qué
+    # correo y a qué. Solo quien administra el equipo.
+    "timia_access_requests": "team.manage",
+}
+
+# Reportes de tiempo: con tr.load_any se ven todos; sin él, solo los propios.
+# Es la misma regla que ya gobierna su escritura (scope "own").
+TR_ENTRIES_KEY = "timia_tr_entries"
+
+
+def _visible(proj: str | None, visibles: set[str], todos: bool) -> bool:
+    """Un proyecto que no se puede deducir (None) se da por visible: ver el
+    comentario de arriba sobre por qué no se oculta ante la duda."""
+    return todos or proj is None or proj in visibles
+
+
+def recortable(value: Any) -> bool:
+    """Si una colección se puede recortar al leer.
+
+    Solo si además se puede volver a componer al escribir: el front manda la
+    colección entera en cada PUT, así que lo que se le oculte hay que saber
+    reinyectarlo o lo borraría sin enterarse. Eso exige poder identificar cada
+    ítem: por clave en un objeto, o por `id` en una lista. Una lista con ítems
+    sin `id` solo se puede casar por posición, y ahí no hay forma segura: esa
+    no se recorta."""
+    if isinstance(value, dict):
+        return True
+    if isinstance(value, list):
+        return all(isinstance(it, dict) and isinstance(it.get("id"), (str, int)) for it in value)
+    return False
+
+
+def _recortar_coleccion(value: Any, *, visibles: set[str], known: set[str],
+                        por_id: bool = False) -> Any:
+    """Recorta una colección a los proyectos visibles respetando su forma.
+
+    `por_id` es para `timia_admin_projects`, donde cada ítem ES un proyecto y
+    su id es el del proyecto (no lleva `projectId`)."""
+    if not recortable(value):
+        return value
+    if isinstance(value, list):
+        out = []
+        for it in value:
+            if por_id:
+                proj = it.get("id") if isinstance(it, dict) else None
+                proj = proj if isinstance(proj, str) else None
+            else:
+                proj = project_of_item(it)
+            if _visible(proj, visibles, False):
+                out.append(it)
+        return out
+    if isinstance(value, dict):
+        out_d: dict[str, Any] = {}
+        for k, v in value.items():
+            proj = (str(k) if por_id else None) or project_of_item(v) or project_of_object_key(str(k), known)
+            if _visible(proj, visibles, False):
+                out_d[k] = v
+        return out_d
+    return value
+
+
+def _solo_propios(value: Any, user_id: str) -> Any:
+    """Deja únicamente los registros cuyo `userId` es el de quien pregunta."""
+    if isinstance(value, list):
+        return [it for it in value
+                if not isinstance(it, dict) or it.get("userId") in (None, user_id)]
+    if isinstance(value, dict):
+        return {k: v for k, v in value.items()
+                if not isinstance(v, dict) or v.get("userId") in (None, user_id)}
+    return value
+
+
+def visible_key(key: str, *, role: str, matrix: dict[str, list[str]],
+                visibles: set[str], todos: bool, known: set[str]) -> bool:
+    """Si esta key entera puede llegarle a este usuario.
+
+    Las keys con prefijo (`timia_notes_FICO::doc`) llevan el proyecto en el
+    propio nombre: no hay nada que recortar dentro, o se manda o no se manda."""
+    perm = READ_RULES.get(key)
+    if perm and not has(matrix, role, perm):
+        return False
+    for prefix, _rule in PREFIX_RULES:
+        if key.startswith(prefix):
+            return _visible(project_of_object_key(key[len(prefix):], known), visibles, todos)
+    return True
+
+
+def filter_state(data: dict[str, Any], *, role: str, user_id: str,
+                 project_ids: Iterable[str], matrix: dict[str, list[str]],
+                 known_projects: Iterable[str] | None = None,
+                 tym_owned: Iterable[str] | None = None) -> dict[str, Any]:
+    """El estado que le corresponde ver a este usuario.
+
+    `tym_owned` son los frentes T&M que creó él: pertenece a ellos por
+    definición, igual que para escribir, aunque todavía no figure en su lista
+    de proyectos."""
+    todos = has(matrix, role, "projects.view_all")
+    visibles = {p for p in project_ids if isinstance(p, str)} | {p for p in (tym_owned or ()) if isinstance(p, str)}
+    known = {p for p in (known_projects or ()) if isinstance(p, str)}
+
+    out: dict[str, Any] = {}
+    for key, value in data.items():
+        if not visible_key(key, role=role, matrix=matrix, visibles=visibles, todos=todos, known=known):
+            continue
+        if key == TR_ENTRIES_KEY and not has(matrix, role, "tr.load_any"):
+            out[key] = _solo_propios(value, user_id)
+            continue
+        if todos:
+            out[key] = value
+            continue
+        rule = rule_for(key)
+        if rule is None:
+            out[key] = value
+        elif rule.get("item_is_project"):
+            out[key] = _recortar_coleccion(value, visibles=visibles, known=known, por_id=True)
+        elif rule.get("scope") == "project":
+            out[key] = _recortar_coleccion(value, visibles=visibles, known=known)
+        else:
+            out[key] = value
+    return out
+
+
+def reinyectar_oculto(key: str, old: Any, new: Any, **ctx: Any) -> Any:
+    """Devuelve lo que el usuario mandó, con lo que no podía ver puesto de vuelta.
+
+    El front manda la colección entera en cada PUT. Desde que la lectura se
+    recorta, lo que mandó de vuelta es solo su parte: aplicarlo tal cual
+    borraría del servidor los proyectos ajenos que nunca llegó a recibir. Aquí
+    se recompone el conjunto —lo oculto tal como estaba, lo suyo como lo mandó—
+    antes de que `check_write` juzgue el cambio. Así el recorte de lectura no
+    puede convertirse en una pérdida de datos, y el usuario tampoco gana nada:
+    lo que no vio, vuelve exactamente igual."""
+    visto = filter_state({key: old}, **ctx).get(key)
+    if visto is None or visto == old:
+        return new                                   # no se le ocultó nada
+    # Lo oculto manda sobre lo que llegó: si el usuario mandó un ítem que no
+    # podía ver, vuelve como estaba. Así no hay duplicados, no se pierde nada y
+    # un intento de tocar lo ajeno simplemente no tiene efecto.
+    if isinstance(old, dict) and isinstance(new, dict):
+        ocultos = {k: v for k, v in old.items() if k not in visto}
+        return {**new, **ocultos}
+    if isinstance(old, list) and isinstance(new, list) and recortable(old):
+        vistos = {str(it.get("id")) for it in visto if isinstance(it, dict)}
+        ocultos = [it for it in old
+                   if isinstance(it, dict) and str(it.get("id")) not in vistos]
+        ids_ocultos = {str(it.get("id")) for it in ocultos}
+        suyos = [it for it in new
+                 if not isinstance(it, dict) or str(it.get("id")) not in ids_ocultos]
+        return ocultos + suyos
+    return new
