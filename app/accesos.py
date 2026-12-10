@@ -45,9 +45,14 @@ from .security import decode_session_token
 COLECCION = "_accesos"
 DIAS_RETENCION = 365
 
-#  Ruido puro: el chequeo de salud lo llama el balanceador cada pocos segundos
-#  y enterraría cualquier cosa que importe.
-RUTAS_IGNORADAS = {"/api/health", "/favicon.ico"}
+#  Ruido puro, y de los que entierran lo que importa:
+#    · el chequeo de salud lo llama el balanceador cada pocos segundos;
+#    · /api/keys lo consulta cada pestaña abierta cada pocos segundos para
+#      enterarse de qué cambió. Son metadatos, no datos, y a diez personas
+#      conectadas serían más de un millón de registros al mes: el rastro
+#      dejaría de servir para lo que se hizo.
+#  Lo que esas sesiones hagan de verdad —leer, escribir— sí queda anotado.
+RUTAS_IGNORADAS = {"/api/health", "/api/keys", "/favicon.ico"}
 
 log = logging.getLogger("timia.accesos")
 

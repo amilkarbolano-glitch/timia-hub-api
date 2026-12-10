@@ -8,8 +8,8 @@ from pydantic import BaseModel
 
 from .. import audit, db
 from ..permissions import (CUSTOM_ROLES_KEY, DEFAULT_ROLE_PERMISSIONS, PERMISSIONS, ROLE_LABELS,
-                           check_write, custom_roles, effective_matrix, filter_state, normalize_role,
-                           reinyectar_oculto)
+                           check_write, custom_roles, effective_matrix, filter_state, has, normalize_role,
+                           reinyectar_oculto, visible_key)
 from ..security import Principal, current_principal, require_role
 
 router = APIRouter(prefix="/api", tags=["state"])
@@ -173,7 +173,27 @@ async def delete_key(key: str, request: Request, p: Principal = Depends(require_
 
 @router.get("/keys")
 async def keys(p: Principal = Depends(current_principal)):
-    return await db.list_meta()
+    """Metadatos por colección: cuándo cambió cada una y quién la tocó.
+
+    El front lo consulta cada pocos segundos para enterarse de lo que cambió
+    sin traerse los datos: son unas decenas de documentos diminutos frente a
+    la base entera. De ahí sale la reactividad.
+
+    Va acotado por las mismas reglas que la lectura: si una colección no se te
+    puede servir, su nombre y su `updatedBy` tampoco. No se anota en la
+    bitácora —es una consulta de sincronización, no un acceso a datos— y su
+    ruta está fuera del rastro, o cada pocos segundos por persona lo llenaría
+    de ruido y enterraría lo que importa.
+    """
+    meta = await db.list_meta()
+    if p.kind != "user":
+        return meta
+    ctx = await contexto_lectura(p)
+    todos = has(ctx["matrix"], ctx["role"], "projects.view_all")
+    visibles = {x for x in ctx["project_ids"] if isinstance(x, str)} | set(ctx["tym_owned"])
+    return [m for m in meta
+            if visible_key(str(m.get("_id", "")), role=ctx["role"], matrix=ctx["matrix"],
+                           visibles=visibles, todos=todos, known=set(ctx["known_projects"]))]
 
 
 @router.post("/seed")
