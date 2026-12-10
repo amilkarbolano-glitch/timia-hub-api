@@ -152,3 +152,33 @@ def test_la_configuracion_comun_sigue_llegando(client):
 def test_el_equipo_sigue_visible_para_pintar_nombres(client):
     login(client, "u-santiago")
     assert len(estado(client)["timia_admin_users"]) == 5
+
+
+# ─── los metadatos de sincronización también van acotados ────────────────────
+
+def test_keys_no_delata_colecciones_que_no_se_pueden_leer(client):
+    """`/api/keys` alimenta la reactividad, así que lo consulta todo el mundo
+    cada pocos segundos. Si listara colecciones que a esa persona no se le
+    pueden servir, sería la misma fuga por la puerta de al lado."""
+    login(client, "u-rodolfo")
+    assert put(client, "timia_access_requests",
+               [{"id": "sol-9", "email": "x@timia.ai", "estado": "pendiente"}]).status_code == 200
+    nombres = {m["_id"] for m in client.get("/api/keys").json()}
+    assert "timia_access_requests" in nombres
+    client.post("/api/auth/logout")
+
+    login(client, "u-santiago")                      # developer: sin team.manage
+    nombres = {m["_id"] for m in client.get("/api/keys").json()}
+    assert "timia_access_requests" not in nombres
+    assert "timia_holidays" in nombres, "la configuración común sí tiene que salir"
+
+
+def test_keys_trae_cuando_cambio_cada_coleccion(client):
+    """Es el dato del que vive el poller: sin traerse un solo valor."""
+    login(client, "u-rodolfo")
+    antes = {m["_id"]: m["updatedAt"] for m in client.get("/api/keys").json()}
+    assert put(client, "timia_holidays", ["2027-01-01"]).status_code == 200
+    despues = {m["_id"]: m for m in client.get("/api/keys").json()}
+    assert despues["timia_holidays"]["updatedAt"] > antes["timia_holidays"]
+    assert despues["timia_holidays"]["updatedBy"] == "u-rodolfo", \
+        "hace falta saber quién escribió para no recargar lo que uno mismo acaba de guardar"
