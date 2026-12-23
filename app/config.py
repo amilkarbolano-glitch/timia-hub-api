@@ -56,6 +56,21 @@ class Settings:
     TR_SCRIPT_TIMEOUT: int = _int("TR_SCRIPT_TIMEOUT", 45)
     BOOTSTRAP_ADMIN_EMAIL: str = (_env("BOOTSTRAP_ADMIN_EMAIL") or "").lower()
     BOOTSTRAP_ADMIN_NAME: str = _env("BOOTSTRAP_ADMIN_NAME") or ""
+    # ── Entrar con código al correo (OTP) ──────────────────────────────────
+    # La cuenta de correo de Timia vive en otro equipo, así que un enlace no
+    # sirve: iniciaría sesión donde está el correo y no donde se trabaja. Un
+    # código se lee allí y se teclea aquí. Pensado para una contraseña de
+    # aplicación de Google Workspace; con SES solo cambiaría `correo.py`.
+    SMTP_HOST: str = _env("SMTP_HOST") or ""
+    SMTP_PORT: int = _int("SMTP_PORT", 587)
+    SMTP_SSL: bool = _bool("SMTP_SSL", False)        # 587 + STARTTLS por defecto
+    SMTP_USER: str = _env("SMTP_USER") or ""
+    SMTP_PASSWORD: str = os.getenv("SMTP_PASSWORD", "")
+    SMTP_FROM: str = _env("SMTP_FROM") or ""
+    # Se ofrece la opción solo si hay con qué enviar: un botón que no puede
+    # mandar el código es peor que no tener botón.
+    ALLOW_OTP_LOGIN: bool = _bool("ALLOW_OTP_LOGIN", True)
+
     # Acceso servicio-a-servicio (scripts, integraciones)
     API_KEY: str = os.getenv("TIMIA_API_KEY", "")
     CORS_ORIGINS: list[str] = [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
