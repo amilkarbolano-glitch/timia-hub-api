@@ -1,10 +1,10 @@
-"""Autenticación: Google Sign-In (OIDC), sesión y modo demo."""
+"""Autenticación: Google Sign-In (OIDC), código al correo, sesión y modo demo."""
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 
-from .. import accesos, db
+from .. import accesos, correo, db, otp
 from ..config import settings
 from ..permissions import effective_matrix, normalize_role
 from ..security import (Principal, clear_session_cookie, create_session_token, current_principal, public_user,
@@ -25,6 +25,15 @@ class DemoBody(BaseModel):
     userId: str
 
 
+class OtpPedir(BaseModel):
+    email: str
+
+
+class OtpVerificar(BaseModel):
+    email: str
+    code: str
+
+
 @router.get("/config")
 async def auth_config():
     """Público: le dice al front qué métodos de login están disponibles."""
@@ -32,7 +41,8 @@ async def auth_config():
     if settings.FIREBASE_PROJECT_ID and settings.FIREBASE_API_KEY:
         firebase = {"apiKey": settings.FIREBASE_API_KEY, "authDomain": settings.FIREBASE_AUTH_DOMAIN or f"{settings.FIREBASE_PROJECT_ID}.firebaseapp.com",
                     "projectId": settings.FIREBASE_PROJECT_ID, "appId": settings.FIREBASE_APP_ID}
-    return {"firebase": firebase, "google": bool(settings.GOOGLE_CLIENT_ID), "googleClientId": settings.GOOGLE_CLIENT_ID or None,
+    return {"otp": settings.ALLOW_OTP_LOGIN and correo.configurado(),
+            "firebase": firebase, "google": bool(settings.GOOGLE_CLIENT_ID), "googleClientId": settings.GOOGLE_CLIENT_ID or None,
             "demo": settings.ALLOW_DEMO_LOGIN, "allowedDomains": settings.ALLOWED_EMAIL_DOMAINS}
 
 
@@ -147,3 +157,77 @@ async def logout(request: Request, response: Response):
     clear_session_cookie(response)
     accesos.anotar_sesion(request, evento="salir", email=ident["actorEmail"], actor_id=ident["actorId"])
     return {"ok": True}
+
+
+# ─── Entrar con un código enviado al correo ──────────────────────────────────
+#
+# Existe porque la cuenta de correo de Timia vive en otro equipo: un enlace
+# iniciaría sesión allí y no donde se está trabajando. Un código cruza de
+# máquina. Las comprobaciones son las mismas que para Google —dominio
+# permitido y cuenta registrada en Mongo—, de modo que las dos puertas dejan
+# pasar exactamente a la misma gente.
+
+@router.post("/otp/request")
+async def otp_request(body: OtpPedir, request: Request):
+    rate_limit(request)
+    if not (settings.ALLOW_OTP_LOGIN and correo.configurado()):
+        raise HTTPException(status_code=403, detail="El acceso con código no está disponible")
+
+    email = (body.email or "").strip().lower()
+    if "@" not in email or len(email) < 5:
+        raise HTTPException(status_code=400, detail="Escribe un correo válido")
+
+    dominios = settings.ALLOWED_EMAIL_DOMAINS
+    if dominios and email.split("@")[-1] not in dominios:
+        accesos.anotar_sesion(request, evento="codigo", email=email, proveedor="otp",
+                              resultado="denegado", motivo="dominio no permitido")
+        raise HTTPException(status_code=403, detail=f"Solo se permiten cuentas de {', '.join(dominios)}")
+
+    user = await db.find_user_by_email(email)
+    if not user:
+        # Mismo trato que con Google: se deja la solicitud y no se manda código.
+        # Mandarlo a quien no tiene cuenta no le sirve de nada y nos convierte
+        # en una forma cómoda de molestar a cualquier buzón del dominio.
+        await db.upsert_access_request(email, "", "otp")
+        accesos.anotar_sesion(request, evento="codigo", email=email, proveedor="otp",
+                              resultado="denegado", motivo="cuenta no registrada")
+        raise HTTPException(status_code=403,
+                            detail="Tu correo no tiene acceso todavía. Queda registrada la solicitud.")
+
+    try:
+        codigo = await otp.crear(email)
+    except otp.LimiteAlcanzado as e:
+        accesos.anotar_sesion(request, evento="codigo", email=email, proveedor="otp",
+                              resultado="denegado", motivo=str(e))
+        raise HTTPException(status_code=429, detail=str(e)) from e
+
+    asunto, cuerpo = correo.cuerpo_codigo(codigo, otp.VIGENCIA_MIN)
+    if not await correo.enviar(email, asunto, cuerpo):
+        accesos.anotar_sesion(request, evento="codigo", email=email, proveedor="otp",
+                              resultado="denegado", motivo="no se pudo enviar el correo")
+        raise HTTPException(status_code=502, detail="No se pudo enviar el código. Inténtalo en un momento.")
+
+    accesos.anotar_sesion(request, evento="codigo", email=email, proveedor="otp",
+                          actor_id=str(user.get("id", "")))
+    return {"sent": True, "expiresInMinutes": otp.VIGENCIA_MIN}
+
+
+@router.post("/otp/verify")
+async def otp_verify(body: OtpVerificar, request: Request, response: Response):
+    rate_limit(request)
+    if not (settings.ALLOW_OTP_LOGIN and correo.configurado()):
+        raise HTTPException(status_code=403, detail="El acceso con código no está disponible")
+
+    email = (body.email or "").strip().lower()
+    ok, motivo = await otp.verificar(email, body.code)
+    if not ok:
+        accesos.anotar_sesion(request, evento="entrar", email=email, proveedor="otp",
+                              resultado="denegado", motivo=motivo)
+        # Un solo mensaje para todos los casos: decir si el código era de otro,
+        # estaba vencido o simplemente mal le indica a quien prueba por dónde
+        # seguir. El detalle queda en la bitácora, que es donde sirve.
+        raise HTTPException(status_code=401, detail="Código incorrecto o vencido")
+
+    # De aquí en adelante es el mismo camino que Google: dominio, cuenta en
+    # Mongo, cookie de sesión. Una sola puerta, para que no puedan divergir.
+    return await _login_with_email(email, "otp", response, request)
