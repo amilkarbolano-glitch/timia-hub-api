@@ -87,6 +87,14 @@ Parameters:
   FirebaseAppId: { Type: String, Default: '' }
   GoogleClientId: { Type: String, Default: '', Description: 'Alternativa a Firebase (Google Identity Services)' }
 
+  # ─── Correo saliente (códigos de un solo uso) ───────────────────────────────
+  # La clave NO va aquí: se añade a mano al secreto AppSecrets, con la clave
+  # SMTP_PASSWORD, ANTES de actualizar el stack. Sin ella la tarea no arranca.
+  SmtpHost: { Type: String, Default: '', Description: 'Servidor SMTP, p. ej. smtp.gmail.com. Vacio = sin OTP' }
+  SmtpPort: { Type: String, Default: '587', Description: '587 con STARTTLS' }
+  SmtpUser: { Type: String, Default: '', Description: 'Cuenta que envia, p. ej. hub@timia.ai' }
+  SmtpFrom: { Type: String, Default: '', Description: 'Remitente visible, p. ej. Timia Hub <hub@timia.ai>' }
+
 Mappings:
   EnvironmentMap:
     dev: { Cpu: '256', Memory: '512', DesiredCount: 1, LogRetention: 30 }
@@ -349,9 +357,14 @@ Resources:
             - { Name: FIREBASE_AUTH_DOMAIN, Value: !Ref FirebaseAuthDomain }
             - { Name: FIREBASE_APP_ID, Value: !Ref FirebaseAppId }
             - { Name: GOOGLE_CLIENT_ID, Value: !Ref GoogleClientId }
+            - { Name: SMTP_HOST, Value: !Ref SmtpHost }
+            - { Name: SMTP_PORT, Value: !Ref SmtpPort }
+            - { Name: SMTP_USER, Value: !Ref SmtpUser }
+            - { Name: SMTP_FROM, Value: !Ref SmtpFrom }
           Secrets:
             - { Name: MONGO_PASSWORD, ValueFrom: !Sub '${DbSecret}:MONGO_PASSWORD::' }
             - { Name: SESSION_SECRET, ValueFrom: !Sub '${AppSecrets}:SESSION_SECRET::' }
+            - { Name: SMTP_PASSWORD, ValueFrom: !Sub '${AppSecrets}:SMTP_PASSWORD::' }
           LogConfiguration:
             LogDriver: awslogs
             Options: { awslogs-group: !Ref LogGroup, awslogs-region: !Ref 'AWS::Region', awslogs-stream-prefix: api }
