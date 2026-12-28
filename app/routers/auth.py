@@ -41,7 +41,7 @@ async def auth_config():
     if settings.FIREBASE_PROJECT_ID and settings.FIREBASE_API_KEY:
         firebase = {"apiKey": settings.FIREBASE_API_KEY, "authDomain": settings.FIREBASE_AUTH_DOMAIN or f"{settings.FIREBASE_PROJECT_ID}.firebaseapp.com",
                     "projectId": settings.FIREBASE_PROJECT_ID, "appId": settings.FIREBASE_APP_ID}
-    return {"otp": settings.ALLOW_OTP_LOGIN and correo.configurado(),
+    return {"otp": settings.ALLOW_OTP_LOGIN and await correo.configurado(),
             "firebase": firebase, "google": bool(settings.GOOGLE_CLIENT_ID), "googleClientId": settings.GOOGLE_CLIENT_ID or None,
             "demo": settings.ALLOW_DEMO_LOGIN, "allowedDomains": settings.ALLOWED_EMAIL_DOMAINS}
 
@@ -170,7 +170,7 @@ async def logout(request: Request, response: Response):
 @router.post("/otp/request")
 async def otp_request(body: OtpPedir, request: Request):
     rate_limit(request)
-    if not (settings.ALLOW_OTP_LOGIN and correo.configurado()):
+    if not (settings.ALLOW_OTP_LOGIN and await correo.configurado()):
         raise HTTPException(status_code=403, detail="El acceso con código no está disponible")
 
     email = (body.email or "").strip().lower()
@@ -215,7 +215,7 @@ async def otp_request(body: OtpPedir, request: Request):
 @router.post("/otp/verify")
 async def otp_verify(body: OtpVerificar, request: Request, response: Response):
     rate_limit(request)
-    if not (settings.ALLOW_OTP_LOGIN and correo.configurado()):
+    if not (settings.ALLOW_OTP_LOGIN and await correo.configurado()):
         raise HTTPException(status_code=403, detail="El acceso con código no está disponible")
 
     email = (body.email or "").strip().lower()

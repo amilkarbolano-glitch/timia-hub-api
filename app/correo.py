@@ -21,47 +21,98 @@ import asyncio
 import logging
 import smtplib
 import ssl
+import time
 from email.message import EmailMessage
 
+from . import db
 from .config import settings
 
 log = logging.getLogger("timia.correo")
 
 
-def configurado() -> bool:
+# La config SMTP puede venir de dos sitios: del entorno (Secrets Manager, cuando
+# alguien con consola lo deje así) o de un documento en Mongo (_config/smtp).
+# El de Mongo gana, porque es lo que se puede editar en caliente sin tocar AWS:
+# se inserta el documento y, pasado el TTL, la opción aparece sin reiniciar.
+#
+# AVISO: la contraseña guardada en Mongo queda legible para quien tenga la
+# credencial de la base. Es un compromiso a conciencia para poder habilitarlo
+# sin consola; en cuanto el secreto viva en Secrets Manager, bórrese el campo
+# del documento y esto vuelve a leer del entorno.
+_CACHE: dict | None = None
+_CACHE_T: float = 0.0
+_TTL_S = 20.0
+
+
+def _del_entorno() -> dict:
+    return {
+        "host": settings.SMTP_HOST, "port": settings.SMTP_PORT,
+        "user": settings.SMTP_USER, "password": settings.SMTP_PASSWORD,
+        "from": settings.SMTP_FROM, "ssl": settings.SMTP_SSL,
+    }
+
+
+async def config() -> dict:
+    """La config SMTP efectiva: entorno como base, Mongo por encima."""
+    global _CACHE, _CACHE_T
+    ahora = time.monotonic()
+    if _CACHE is not None and ahora - _CACHE_T < _TTL_S:
+        return _CACHE
+    cfg = _del_entorno()
+    try:
+        doc = await db.db()["_config"].find_one({"_id": "smtp"})
+        if doc:
+            for k in ("host", "user", "password", "from"):
+                if doc.get(k):
+                    cfg[k] = doc[k]
+            if doc.get("port") is not None:
+                cfg["port"] = int(doc["port"])
+            if doc.get("ssl") is not None:
+                cfg["ssl"] = bool(doc["ssl"])
+    except Exception as e:                       # noqa: BLE001 — Mongo caído no tumba el login
+        log.warning("No se pudo leer _config/smtp: %s", type(e).__name__)
+    _CACHE, _CACHE_T = cfg, ahora
+    return cfg
+
+
+def _olvidar_cache() -> None:
+    """Para que las pruebas no se contaminen entre sí."""
+    global _CACHE
+    _CACHE = None
+
+
+async def configurado() -> bool:
     """Si hay con qué enviar. Sin esto, la opción no se ofrece en el login."""
-    return bool(settings.SMTP_HOST and settings.SMTP_USER and settings.SMTP_PASSWORD)
+    c = await config()
+    return bool(c["host"] and c["user"] and c["password"])
 
 
-def _remitente() -> str:
-    return settings.SMTP_FROM or settings.SMTP_USER
-
-
-def _enviar_sincrono(msg: EmailMessage) -> None:
+def _enviar_sincrono(msg: EmailMessage, c: dict) -> None:
     contexto = ssl.create_default_context()
-    if settings.SMTP_SSL:
-        with smtplib.SMTP_SSL(settings.SMTP_HOST, settings.SMTP_PORT, context=contexto, timeout=20) as s:
-            s.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
+    if c["ssl"]:
+        with smtplib.SMTP_SSL(c["host"], c["port"], context=contexto, timeout=20) as s:
+            s.login(c["user"], c["password"])
             s.send_message(msg)
     else:
-        with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=20) as s:
+        with smtplib.SMTP(c["host"], c["port"], timeout=20) as s:
             s.starttls(context=contexto)
-            s.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
+            s.login(c["user"], c["password"])
             s.send_message(msg)
 
 
 async def enviar(para: str, asunto: str, texto: str) -> bool:
     """Manda un correo. Devuelve si salió; nunca lanza hacia la petición."""
-    if not configurado():
+    c = await config()
+    if not (c["host"] and c["user"] and c["password"]):
         log.warning("SMTP sin configurar: no se envió «%s»", asunto)
         return False
     msg = EmailMessage()
-    msg["From"] = _remitente()
+    msg["From"] = c["from"] or c["user"]
     msg["To"] = para
     msg["Subject"] = asunto
     msg.set_content(texto)
     try:
-        await asyncio.to_thread(_enviar_sincrono, msg)
+        await asyncio.to_thread(_enviar_sincrono, msg, c)
         return True
     except Exception as e:                       # noqa: BLE001 — ver docstring
         log.warning("No se pudo enviar el correo a %s: %s", para, type(e).__name__)
