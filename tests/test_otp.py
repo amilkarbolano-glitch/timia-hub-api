@@ -22,7 +22,10 @@ def _smtp_de_mentira(monkeypatch):
         enviados.append((para, asunto, texto))
         return True
 
-    monkeypatch.setattr(correo, "configurado", lambda: True)
+    async def si_configurado():
+        return True
+
+    monkeypatch.setattr(correo, "configurado", si_configurado)
     monkeypatch.setattr(correo, "enviar", falso)
     monkeypatch.setattr(auth_mod.settings, "ALLOW_OTP_LOGIN", True)
     yield enviados
@@ -139,6 +142,9 @@ async def test_el_codigo_no_se_guarda_en_claro(client, _smtp_de_mentira):
 
 
 def test_la_opcion_solo_se_ofrece_si_hay_como_enviar(client, monkeypatch):
-    monkeypatch.setattr(correo, "configurado", lambda: False)
+    async def no_configurado():
+        return False
+
+    monkeypatch.setattr(correo, "configurado", no_configurado)
     assert client.get("/api/auth/config").json()["otp"] is False
     assert pedir(client).status_code == 403
